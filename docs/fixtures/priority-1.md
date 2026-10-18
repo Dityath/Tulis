@@ -1,6 +1,6 @@
 # Priority 1 manual QA fixture
 
-Save this as `priority-1.md` before testing image paths and asset import. The image file `sample.png` is intentionally not included: create it during QA beside this Markdown file. No binary fixture is required in the repository.
+This fixture is checked in with `sample.png` beside it for image-path and asset-import testing.
 
 ## Reveal, selection, and formatting
 
@@ -63,7 +63,7 @@ An unlabelled block should remain readable as plain code.
 
 ## Image
 
-Create `sample.png` beside this fixture for the relative image display check:
+The checked-in `sample.png` beside this fixture is used for the relative image display check:
 
 ![Local sample](sample.png)
 
