@@ -124,6 +124,101 @@ struct EditorNativeAcceptanceTests {
         #expect(!(h.box.value as NSString).contains("\u{FFFC}"))
     }
 
+    @Test func taskCheckboxImagesRenderDistinctCheckedStatesAtTwentyPoints() throws {
+        let uncheckedHarness = NativeEditorHarness("- [ ] task\n\noutside")
+        let checkedHarness = NativeEditorHarness("- [x] task\n\noutside")
+        let unchecked = try #require((uncheckedHarness.firstAttachment() as? MarkdownTaskAttachment)?.image)
+        let checked = try #require((checkedHarness.firstAttachment() as? MarkdownTaskAttachment)?.image)
+
+        #expect(unchecked.size == NSSize(width: 20, height: 20))
+        #expect(checked.size == NSSize(width: 20, height: 20))
+        #expect(try renderedPixelBytes(unchecked) != renderedPixelBytes(checked))
+    }
+
+    @Test func delegateClickOnTaskAttachmentTogglesMarkdownAndOneUndoRestoresIt() throws {
+        let h = NativeEditorHarness("- [ ] task\n\noutside")
+        let attachment = try #require(h.firstAttachment() as? MarkdownTaskAttachment)
+        let cell = NSTextAttachmentCell(imageCell: attachment.image)
+        let displayIndex = try #require((h.view.string as NSString).range(of: "\u{FFFC}").location as Int?)
+
+        // This directly exercises NSTextViewDelegate's click-delivery callback; it does not
+        // synthesize a mouse event through AppKit's window server.
+        h.coordinator.textView(h.view, clickedOn: cell, in: .zero, at: displayIndex)
+        #expect(h.box.value == "- [x] task\n\noutside")
+        #expect(h.view.undoManager?.canUndo == true)
+
+        h.view.undoManager?.undo()
+        #expect(h.box.value == "- [ ] task\n\noutside")
+        #expect(h.view.undoManager?.canUndo == false)
+    }
+
+    @Test func directMouseDownWithSyntheticEventOnTaskCheckboxTogglesMarkdownAndOneUndoRestoresIt() throws {
+        let h = NativeEditorHarness("- [ ] task\n\noutside")
+        let view = h.view
+        let manager = try #require(view.textLayoutManager)
+        let contentManager = try #require(manager.textContentManager)
+        let contentStorage = try #require(contentManager as? NSTextContentStorage)
+        let attributed = try #require(contentStorage.attributedString)
+        let displayIndex = try #require((view.string as NSString).range(of: "\u{FFFC}").location as Int?)
+        #expect(attributed.attribute(.attachment, at: displayIndex, effectiveRange: nil) is MarkdownTaskAttachment)
+
+        // Lay out the real TextKit 2 attachment and address its image rather than invoking
+        // NSTextViewDelegate directly. The content-manager location is required by the
+        // attachment frame API and is distinct from the display-string integer index.
+        view.frame = NSRect(x: 0, y: 0, width: 720, height: 480)
+        h.window.displayIfNeeded()
+        view.layoutSubtreeIfNeeded()
+        manager.textViewportLayoutController.layoutViewport()
+        let contentLocation = try #require(contentManager.location(contentManager.documentRange.location, offsetBy: displayIndex))
+        let fragment = try #require(manager.textLayoutFragment(for: contentLocation))
+        let fragmentAttachmentFrame = fragment.frameForTextAttachment(at: contentLocation)
+        #expect(!fragmentAttachmentFrame.isEmpty)
+
+        // frameForTextAttachment returns fragment-local coordinates. Move it into
+        // TextKit's view coordinate space, then to the window base coordinates that
+        // NSEvent.mouseEvent expects.
+        let attachmentFrame = fragmentAttachmentFrame.offsetBy(
+            dx: fragment.layoutFragmentFrame.minX,
+            dy: fragment.layoutFragmentFrame.minY
+        )
+        let windowFrame = view.convert(attachmentFrame, to: nil)
+        let point = NSPoint(x: windowFrame.midX, y: windowFrame.midY)
+        let timestamp = ProcessInfo.processInfo.systemUptime
+        let flags = NSEvent.ModifierFlags(rawValue: 0)
+        let down = try #require(NSEvent.mouseEvent(
+            with: .leftMouseDown, location: point, modifierFlags: flags,
+            timestamp: timestamp, windowNumber: h.window.windowNumber,
+            context: nil, eventNumber: 1, clickCount: 1, pressure: 1
+        ))
+        view.mouseDown(with: down)
+
+        #expect(
+            h.box.value == "- [x] task\n\noutside",
+            "Synthetic click missed: point=\(point), fragmentAttachmentFrame=\(fragmentAttachmentFrame), fragmentFrame=\(fragment.layoutFragmentFrame), candidateViewFrame=\(attachmentFrame), candidateWindowFrame=\(windowFrame)"
+        )
+        #expect(view.undoManager?.canUndo == true)
+        view.undoManager?.undo()
+        #expect(h.box.value == "- [ ] task\n\noutside")
+        #expect(view.undoManager?.canUndo == false)
+    }
+
+    @Test(arguments: [
+        ("- [ ] task\n\noutside", NSSelectorFromString("deleteBackward:"), 3, "-  task\n\noutside", 2),
+        ("- [ ] task\n\noutside", NSSelectorFromString("deleteForward:"), 2, "-  task\n\noutside", 2),
+        ("- [x] task\n\noutside", NSSelectorFromString("deleteBackward:"), 3, "-  task\n\noutside", 2),
+        ("- [x] task\n\noutside", NSSelectorFromString("deleteForward:"), 2, "-  task\n\noutside", 2),
+    ])
+    func deletingAdjacentToTaskCheckboxRemovesWholeMarkerAndLeavesCaretAtMarkerStart(
+        source: String, command: Selector, displayCaret: Int, expected: String, expectedCaret: Int
+    ) {
+        let h = NativeEditorHarness(source)
+        h.view.setSelectedRange(NSRange(location: displayCaret, length: 0))
+        h.view.doCommand(by: command)
+
+        #expect(h.box.value == expected)
+        #expect(h.view.selectedRange() == NSRange(location: expectedCaret, length: 0))
+    }
+
     @Test func staleTaskCallbackCannotOverwriteNewerSource() throws {
         let h = NativeEditorHarness("- [ ] task\n\noutside")
         let attachment = try #require(h.firstAttachment() as? MarkdownTaskAttachment)
@@ -256,4 +351,28 @@ struct EditorNativeAcceptanceTests {
 @MainActor
 private func viewUsesTextKit2(_ view: EditorTextView) -> Bool {
     view.textLayoutManager != nil
+}
+
+@MainActor
+private func renderedPixelBytes(_ image: NSImage) throws -> Data {
+    let bitmap = try #require(NSBitmapImageRep(
+        bitmapDataPlanes: nil,
+        pixelsWide: 20,
+        pixelsHigh: 20,
+        bitsPerSample: 8,
+        samplesPerPixel: 4,
+        hasAlpha: true,
+        isPlanar: false,
+        colorSpaceName: .deviceRGB,
+        bytesPerRow: 0,
+        bitsPerPixel: 0
+    ))
+    let context = try #require(NSGraphicsContext(bitmapImageRep: bitmap))
+    NSGraphicsContext.saveGraphicsState()
+    NSGraphicsContext.current = context
+    image.draw(in: CGRect(x: 0, y: 0, width: 20, height: 20))
+    context.flushGraphics()
+    NSGraphicsContext.restoreGraphicsState()
+    let length = bitmap.bytesPerRow * bitmap.pixelsHigh
+    return Data(bytes: try #require(bitmap.bitmapData), count: length)
 }

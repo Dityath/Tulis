@@ -3,6 +3,16 @@ import TulisCore
 
 @MainActor
 final class MarkdownTableAttachment: NSTextAttachment {
+    private struct FallbackImageSnapshot: Equatable {
+        let headers: [String]
+        let rows: [[String]]
+        let alignments: [TableAlignment]
+        let width: CGFloat
+        let height: CGFloat
+    }
+
+    private var fallbackImageSnapshot: FallbackImageSnapshot?
+
     let session: MarkdownTableSession
     nonisolated let preferredHeight: CGFloat
 
@@ -12,17 +22,20 @@ final class MarkdownTableAttachment: NSTextAttachment {
         super.init(data: nil, ofType: nil)
         allowsTextAttachmentView = true
         bounds = CGRect(x: 0, y: -4, width: 680, height: preferredHeight)
+        updateFallbackImageIfNeeded()
     }
 
     required init?(coder: NSCoder) { nil }
 
     override func viewProvider(for parentView: NSView?, location: NSTextLocation, textContainer: NSTextContainer?) -> NSTextAttachmentViewProvider? {
-        MarkdownTableAttachmentProvider(
+        let provider = MarkdownTableAttachmentProvider(
             textAttachment: self,
             parentView: parentView,
             textLayoutManager: textContainer?.textLayoutManager,
             location: location
         )
+        provider.tracksTextAttachmentViewBounds = true
+        return provider
     }
 
     var sourceRange: NSRange { session.sourceRange }
@@ -42,6 +55,91 @@ final class MarkdownTableAttachment: NSTextAttachment {
 
     func replace(with updated: MarkdownTable) {
         session.commit(updated)
+        updateFallbackImageIfNeeded()
+    }
+
+    /// Keep the image route useful when TextKit temporarily detaches the provider.
+    /// Retain only this attachment's current fallback image. Caret-only renders
+    /// can reuse it when the table's semantic content and geometry are unchanged.
+    func updateFallbackImageIfNeeded() {
+        let tableSnapshot = table
+        let headers = tableSnapshot.headers
+        let rows = tableSnapshot.rows
+        let alignments = tableSnapshot.alignments
+        let width: CGFloat = 680
+        let height = preferredHeight
+        let snapshot = FallbackImageSnapshot(
+            headers: headers,
+            rows: rows,
+            alignments: alignments,
+            width: width,
+            height: height
+        )
+        if fallbackImageSnapshot == snapshot, image != nil {
+            return
+        }
+
+        let fullRowCount = max(1, rows.count + 1)
+        let columnCount = max(1, headers.count)
+        let size = NSSize(width: width, height: height)
+        let rendered = NSImage(size: size, flipped: false) { rect in
+            NSColor.textBackgroundColor.setFill()
+            rect.fill()
+
+            let tableRect = rect.insetBy(dx: 1, dy: 1)
+            let columnWidth = tableRect.width / CGFloat(columnCount)
+            let maximumRowCount = max(1, Int(tableRect.height / 34))
+            let rowCount = min(fullRowCount, maximumRowCount)
+            let rowHeight = tableRect.height / CGFloat(rowCount)
+            let stroke = NSColor.separatorColor
+            stroke.setStroke()
+            let gridPath = NSBezierPath()
+            gridPath.lineWidth = 1
+            for column in 0...columnCount {
+                let x = tableRect.minX + CGFloat(column) * columnWidth
+                gridPath.move(to: NSPoint(x: x, y: tableRect.minY))
+                gridPath.line(to: NSPoint(x: x, y: tableRect.maxY))
+            }
+            for row in 0...rowCount {
+                let y = tableRect.minY + CGFloat(row) * rowHeight
+                gridPath.move(to: NSPoint(x: tableRect.minX, y: y))
+                gridPath.line(to: NSPoint(x: tableRect.maxX, y: y))
+            }
+            gridPath.stroke()
+
+            let font = NSFont.systemFont(ofSize: 12)
+            let attributes: [NSAttributedString.Key: Any] = [
+                .font: font,
+                .foregroundColor: NSColor.labelColor,
+            ]
+            for row in 0..<rowCount {
+                for column in 0..<columnCount {
+                    let value = row == 0
+                        ? headers[column]
+                        : rows[row - 1][column]
+                    let cell = NSRect(
+                        x: tableRect.minX + CGFloat(column) * columnWidth + 5,
+                        y: tableRect.minY + CGFloat(rowCount - row - 1) * rowHeight + 3,
+                        width: max(0, columnWidth - 10),
+                        height: max(0, rowHeight - 6)
+                    )
+                    var cellAttributes = attributes
+                    if column < alignments.count {
+                        let paragraph = NSMutableParagraphStyle()
+                        switch alignments[column] {
+                        case .none, .left: paragraph.alignment = .left
+                        case .center: paragraph.alignment = .center
+                        case .right: paragraph.alignment = .right
+                        }
+                        cellAttributes[.paragraphStyle] = paragraph
+                    }
+                    (value as NSString).draw(in: cell, withAttributes: cellAttributes)
+                }
+            }
+            return true
+        }
+        image = rendered
+        fallbackImageSnapshot = snapshot
     }
 
     override func attachmentBounds(for attributes: [NSAttributedString.Key: Any], location: NSTextLocation, textContainer: NSTextContainer?, proposedLineFragment: CGRect, position: CGPoint) -> CGRect {
@@ -102,11 +200,11 @@ struct TableCellFocusToken: Equatable, Sendable {
 
 private final class MarkdownTableAttachmentProvider: NSTextAttachmentViewProvider {
     override func loadView() {
+        super.loadView()
         let box = TableProviderReference(self)
         MainActor.assumeIsolated {
             guard let provider = box.value,
                   let attachment = provider.textAttachment as? MarkdownTableAttachment else { return }
-            provider.tracksTextAttachmentViewBounds = true
             provider.view = attachment.makeHostView()
         }
     }

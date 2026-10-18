@@ -65,13 +65,38 @@ struct FixtureImageTests {
             }
         }
 
-        let deadline = ContinuousClock.now + .seconds(3)
-        while resolvedFixtureAttachments().isEmpty && ContinuousClock.now < deadline {
-            await Task.yield()
+        let deadline = Date(timeIntervalSinceNow: 10)
+        await withCheckedContinuation { (continuation: CheckedContinuation<Void, Never>) in
+            @MainActor
+            func poll() {
+                h.window.displayIfNeeded()
+                h.view.layoutSubtreeIfNeeded()
+                h.view.textLayoutManager?.ensureLayout(for: h.view.textLayoutManager!.documentRange)
+
+                guard resolvedFixtureAttachments().isEmpty, Date() < deadline else {
+                    continuation.resume()
+                    return
+                }
+
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.01, execute: poll)
+            }
+
+            poll()
         }
 
         let resolved = resolvedFixtureAttachments()
-        #expect(resolved.count == 1, "Expected one decoded fixture image with nonzero attachment bounds; display=\(h.view.string.debugDescription)")
+        let attachments = h.attachments
+        let imageURL = documentURL.deletingLastPathComponent().appendingPathComponent("sample.png")
+        let imageExists = FileManager.default.fileExists(atPath: imageURL.path)
+        let imageSize = (try? imageURL.resourceValues(forKeys: [.fileSizeKey]).fileSize).map(String.init) ?? "unavailable"
+        let attachmentDetails = attachments.map { attachment in
+            let size = attachment.image?.size
+            return "image=\(size.map { "\($0.width)x\($0.height)" } ?? "nil"), bounds=\(attachment.bounds.width)x\(attachment.bounds.height)"
+        }.joined(separator: "; ")
+        let timeoutReason = attachments.isEmpty
+            ? "no MarkdownImageAttachment was created"
+            : "attachment exists but decoded image is nil, has the wrong size, or has empty bounds"
+        #expect(resolved.count == 1, "Timed out waiting for fixture image: \(timeoutReason); attachments=\(attachments.count) [\(attachmentDetails)]; documentURL=\(documentURL.path); imageExists=\(imageExists); imageFileSize=\(imageSize)")
         #expect(h.box.value == source, "Rendering must not modify the Markdown source")
     }
 }

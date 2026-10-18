@@ -49,12 +49,8 @@ enum EditorTheme {
                 storage.addAttribute(.strikethroughStyle, value: NSUnderlineStyle.single.rawValue, range: span.range)
             case .inlineCode:
                 convertFonts(in: storage, range: span.range) { _ in .monospacedSystemFont(ofSize: codeFontSize, weight: .regular) }
-                storage.addAttribute(.backgroundColor, value: NSColor.quaternarySystemFill, range: span.range)
             case .codeBlock:
-                storage.addAttributes([
-                    .font: NSFont.monospacedSystemFont(ofSize: codeFontSize, weight: .regular),
-                    .backgroundColor: NSColor.quaternarySystemFill,
-                ], range: span.range)
+                storage.addAttribute(.font, value: NSFont.monospacedSystemFont(ofSize: codeFontSize, weight: .regular), range: span.range)
             case .link:
                 storage.addAttribute(.foregroundColor, value: NSColor.linkColor, range: span.range)
             case .blockQuote:

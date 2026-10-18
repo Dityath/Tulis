@@ -4,7 +4,7 @@ import TulisCore
 @testable import Tulis
 
 @MainActor
-@Suite("Presentation caches")
+@Suite("Presentation caches", .serialized)
 struct PresentationCacheTests {
     private func makeDirectory() throws -> URL {
         let dir = FileManager.default.temporaryDirectory.appendingPathComponent("tulis-presentation-\(UUID().uuidString)")

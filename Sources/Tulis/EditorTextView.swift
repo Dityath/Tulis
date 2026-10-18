@@ -25,6 +25,7 @@ final class EditorTextView: NSTextView {
     private var hasPendingMarkedText = false
     private var pendingMarkedValue: String?
     private var retainedContentStorage: NSTextContentStorage?
+    private var retainedCodeFragmentDelegate: CodeLayoutFragmentDelegate?
     private var recentlyUnmarkedValue: String?
     private var suppressNativeCommit = false
     private var ignoreStaleMarkedState = false
@@ -37,11 +38,14 @@ final class EditorTextView: NSTextView {
         // Construct the TextKit 2 storage/layout graph before attaching the view.
         let contentStorage = NSTextContentStorage()
         let layoutManager = NSTextLayoutManager()
+        let codeFragmentDelegate = CodeLayoutFragmentDelegate()
+        layoutManager.delegate = codeFragmentDelegate
         let container = NSTextContainer(size: NSSize(width: 0, height: CGFloat.greatestFiniteMagnitude))
         contentStorage.addTextLayoutManager(layoutManager)
         layoutManager.textContainer = container
         self.init(frame: NSRect.zero, textContainer: container)
         retainedContentStorage = contentStorage
+        retainedCodeFragmentDelegate = codeFragmentDelegate
         registerForDraggedTypes([.fileURL, .png, .tiff, NSPasteboard.PasteboardType("public.jpeg")])
     }
 
@@ -138,6 +142,31 @@ final class EditorTextView: NSTextView {
     override func doCommand(by selector: Selector) {
         if handler?.handleCommand(selector) == true { return }
         super.doCommand(by: selector)
+    }
+
+    override func mouseDown(with event: NSEvent) {
+        let point = convert(event.locationInWindow, from: nil)
+        let candidate = characterIndexForInsertion(at: point)
+        if let storage = textStorage,
+           candidate != NSNotFound,
+           let layoutManager = textLayoutManager,
+           let contentManager = layoutManager.textContentManager {
+            for index in [candidate, candidate - 1] where index >= 0 && index < storage.length {
+                guard let attachment = storage.attribute(.attachment, at: index, effectiveRange: nil) as? MarkdownTaskAttachment,
+                      let location = contentManager.location(contentManager.documentRange.location, offsetBy: index),
+                      let fragment = layoutManager.textLayoutFragment(for: location) else { continue }
+                let attachmentFrame = fragment.frameForTextAttachment(at: location)
+                let frameInTextView = attachmentFrame.offsetBy(
+                    dx: fragment.layoutFragmentFrame.minX + textContainerOrigin.x,
+                    dy: fragment.layoutFragmentFrame.minY + textContainerOrigin.y
+                )
+                if frameInTextView.contains(point) {
+                    attachment.onToggle()
+                    return
+                }
+            }
+        }
+        super.mouseDown(with: event)
     }
 
     override func copy(_ sender: Any?) {

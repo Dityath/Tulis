@@ -128,7 +128,7 @@ final class EditorPresentation {
         for span in analysis.spans where span.kind != .syntaxMarker {
             guard let range = projection.displayRange(forSourceRange: span.range), range.length > 0,
                   NSMaxRange(range) <= result.length else { continue }
-            apply(span.kind, range: range, to: result)
+            apply(span.kind, range: range, codeBlockID: span.kind == .codeBlock ? span.range.location : nil, to: result)
         }
         // Only visible marker glyphs are dimmed; a hidden marker maps to a zero-length boundary.
         for span in analysis.spans where span.kind == .syntaxMarker {
@@ -164,7 +164,7 @@ final class EditorPresentation {
         return (projection, result)
     }
 
-    private func apply(_ kind: MarkdownSpan.Kind, range: NSRange, to text: NSMutableAttributedString) {
+    private func apply(_ kind: MarkdownSpan.Kind, range: NSRange, codeBlockID: Int?, to text: NSMutableAttributedString) {
         switch kind {
         case .heading(let level):
             let size = EditorTheme.headingSizes[level] ?? EditorTheme.bodyFont.pointSize
@@ -176,9 +176,11 @@ final class EditorPresentation {
         case .strikethrough:
             text.addAttribute(.strikethroughStyle, value: NSUnderlineStyle.single.rawValue, range: range)
         case .inlineCode:
-            text.addAttributes([.font: NSFont.monospacedSystemFont(ofSize: EditorTheme.codeFontSize, weight: .regular), .backgroundColor: NSColor.quaternarySystemFill], range: range)
+            text.addAttributes([.font: NSFont.monospacedSystemFont(ofSize: EditorTheme.codeFontSize, weight: .regular), .tulisInlineCode: true], range: range)
         case .codeBlock:
-            text.addAttributes([.font: NSFont.monospacedSystemFont(ofSize: EditorTheme.codeFontSize, weight: .regular), .backgroundColor: NSColor.quaternarySystemFill], range: range)
+            var attributes: [NSAttributedString.Key: Any] = [.font: NSFont.monospacedSystemFont(ofSize: EditorTheme.codeFontSize, weight: .regular)]
+            if let codeBlockID { attributes[.tulisCodeBlock] = codeBlockID }
+            text.addAttributes(attributes, range: range)
         case .link:
             text.addAttribute(.foregroundColor, value: NSColor.linkColor, range: range)
         case .blockQuote:
@@ -257,6 +259,7 @@ final class EditorPresentation {
                 } else {
                     table = MarkdownTableAttachment(session: session)
                 }
+                table.updateFallbackImageIfNeeded()
                 tables[tableID] = table
                 native = table
             case .thematicBreak:

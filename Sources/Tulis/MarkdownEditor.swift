@@ -192,6 +192,16 @@ struct MarkdownEditor: NSViewRepresentable {
             }) { [weak self] range, replacement in
                 self?.replaceSource(range, replacement, expectedRevision: renderRevision)
             }
+            let scrollAnchor = ScrollAnchor.capture(
+                view: view,
+                scrollView: scrollView,
+                caretRange: view.selectedRange(),
+                sourceLocationForDisplay: { [weak self] location in
+                    guard let self, let currentProjection = self.projection else { return nil }
+                    return self.sourceRange(forDisplayRange: NSRange(location: location, length: 0),
+                                            projection: currentProjection).location
+                }
+            )
             projection = rendered.projection
             lastRenderKey = renderKey
             isApplyingProjection = true
@@ -202,6 +212,16 @@ struct MarkdownEditor: NSViewRepresentable {
             }
             view.typingAttributes = EditorTheme.baseAttributes
             isApplyingProjection = false
+            if let scrollAnchor {
+                // Focus restoration can make a table cell first responder (and may scroll
+                // the outer text view), so anchor only after it and the resulting layout.
+                view.layoutSubtreeIfNeeded()
+                scrollView?.contentView.layoutSubtreeIfNeeded()
+                view.textLayoutManager?.textViewportLayoutController.layoutViewport()
+                scrollAnchor.restore(view: view, scrollView: scrollView) { sourceLocation in
+                    rendered.projection.displayRange(forSourceRange: NSRange(location: sourceLocation, length: 0))?.location
+                }
+            }
             updateCommandAvailability()
         }
 
@@ -209,6 +229,7 @@ struct MarkdownEditor: NSViewRepresentable {
             let displaySelection = projection.displayRange(forSourceRange: selection) ?? NSRange(location: 0, length: 0)
             let length = projection.string.utf16.count
             if displaySelection.location <= length, displaySelection.length <= length - displaySelection.location {
+                guard view.selectedRange() != displaySelection else { return }
                 isApplyingProjection = true
                 view.setSelectedRange(displaySelection)
                 isApplyingProjection = false
@@ -349,6 +370,13 @@ struct MarkdownEditor: NSViewRepresentable {
             updateCommandAvailability()
         }
 
+        func textView(_ textView: NSTextView, clickedOn attachmentCell: any NSTextAttachmentCellProtocol, in cellFrame: NSRect, at characterIndex: Int) {
+            guard let storage = textView.textStorage,
+                  characterIndex >= 0, characterIndex < storage.length,
+                  let attachment = storage.attribute(.attachment, at: characterIndex, effectiveRange: nil) as? MarkdownTaskAttachment else { return }
+            attachment.onToggle()
+        }
+
         private func selectionIntersectsTable(_ selection: NSRange, tableRange: NSRange, projection: MarkdownProjection) -> Bool {
             if selection.length > 0 { return NSIntersectionRange(selection, tableRange).length > 0 }
             return selection.location >= tableRange.location && selection.location <= NSMaxRange(tableRange)
@@ -405,6 +433,18 @@ struct MarkdownEditor: NSViewRepresentable {
                 if let transaction = MarkdownEditing.command(.newline, source: source, selection: selection) { apply(transaction) }
                 else { apply(TextEdit(range: selection, replacement: "\n"), selection: NSRange(location: selection.location + 1, length: 0)) }
                 return true
+            }
+            if selection.length == 0,
+               command == #selector(NSResponder.deleteBackward(_:)) || command == #selector(NSResponder.deleteForward(_:)) {
+                let analysis = analysisCache?.revision == sourceRevision ? analysisCache!.analysis : MarkdownAnalysis(source: source)
+                let backward = command == #selector(NSResponder.deleteBackward(_:))
+                if let checkboxRange = analysis.listItems.compactMap(\.checkboxRange).first(where: { range in
+                    selection.location == (backward ? NSMaxRange(range) : range.location)
+                }) {
+                    apply(TextEdit(range: checkboxRange, replacement: ""),
+                          selection: NSRange(location: checkboxRange.location, length: 0))
+                    return true
+                }
             }
             if (command == #selector(NSResponder.deleteBackward(_:)) || command == #selector(NSResponder.deleteForward(_:))),
                let range = adjacentAttachmentSource(backward: command == #selector(NSResponder.deleteBackward(_:))) {
