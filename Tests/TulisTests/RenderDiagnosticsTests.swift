@@ -76,6 +76,7 @@ private struct RenderDiagnosticHarness {
         scroll.documentView = view
         view.frame = NSRect(x: 0, y: 0, width: scroll.contentSize.width, height: 1_200)
         content.addSubview(scroll)
+        TestWindowRetainer.retain(window)
         coordinator.attach(view, scrollView: scroll)
         coordinator.refresh(preserving: NSRange(location: 0, length: 0))
     }
@@ -273,6 +274,12 @@ struct RenderDiagnosticsTests {
             let attachment = item.attachment
             let kind = attachment is MarkdownTaskAttachment ? "task" : attachment is MarkdownTableAttachment ? "table" : "other"
             let hasImageFallback = attachment.image != nil
+            let hasTableGridFallback: Bool
+            if kind == "table", let image = attachment.image {
+                hasTableGridFallback = hasFallbackGrid(image, columns: 2, rows: 3)
+            } else {
+                hasTableGridFallback = kind != "table"
+            }
             let provider = providersByAttachment[ObjectIdentifier(attachment)]?.first
             let providerView = provider?.view
             let attached = providerView.map { isDescendant($0, of: h.view) } ?? false
@@ -300,7 +307,60 @@ struct RenderDiagnosticsTests {
                 classification = "live in-hierarchy provider"
             }
             let facts = "step=\(label), attachment=\(kind)@\(item.range.location), classification=\(classification), image=\(hasImageFallback), providerExists=\(provider != nil), viewExists=\(providerView != nil), attached=\(attached), size=\(size), window=\(hasWindow), tableGridLive=\(liveTableGrid), contents=\(attachment.contents?.count ?? -1), bounds=\(attachment.bounds), usesTextAttachmentView=\(attachment.usesTextAttachmentView)"
+            if kind == "table", hasImageFallback {
+                #expect(hasTableGridFallback, "Table image fallback is not a 2-column, 3-row grid: \(facts)")
+            }
             #expect(hasImageFallback || liveProvider, "Attachment has no safe rendered content: \(facts)")
         }
+    }
+
+    private func hasFallbackGrid(_ image: NSImage, columns: Int, rows: Int) -> Bool {
+        var proposed = CGRect(origin: .zero, size: image.size)
+        guard let cgImage = image.cgImage(forProposedRect: &proposed, context: nil, hints: nil) else { return false }
+        let bitmap = NSBitmapImageRep(cgImage: cgImage)
+        guard bitmap.pixelsWide > columns * 4, bitmap.pixelsHigh > rows * 4 else { return false }
+
+        func differs(_ first: NSColor?, _ second: NSColor?) -> Bool {
+            guard let lhs = first?.usingColorSpace(.deviceRGB),
+                  let rhs = second?.usingColorSpace(.deviceRGB) else { return false }
+            let lr = lhs.redComponent
+            let lg = lhs.greenComponent
+            let lb = lhs.blueComponent
+            let rr = rhs.redComponent
+            let rg = rhs.greenComponent
+            let rb = rhs.blueComponent
+            return max(max(abs(lr - rr), abs(lg - rg)), abs(lb - rb)) > 0.04
+        }
+
+        func hasContinuousLine(vertical: Bool, fraction: CGFloat) -> Bool {
+            let width = bitmap.pixelsWide
+            let height = bitmap.pixelsHigh
+            let position = vertical
+                ? Int((CGFloat(width - 1) * fraction).rounded())
+                : Int((CGFloat(height - 1) * fraction).rounded())
+            let extent = vertical ? height : width
+            var contrastingPixels = 0
+            for along in 1..<(extent - 1) {
+                let before = vertical
+                    ? bitmap.colorAt(x: position - 1, y: along)
+                    : bitmap.colorAt(x: along, y: position - 1)
+                let line = vertical
+                    ? bitmap.colorAt(x: position, y: along)
+                    : bitmap.colorAt(x: along, y: position)
+                let after = vertical
+                    ? bitmap.colorAt(x: position + 1, y: along)
+                    : bitmap.colorAt(x: along, y: position + 1)
+                if differs(line, before) || differs(line, after) { contrastingPixels += 1 }
+            }
+            return CGFloat(contrastingPixels) / CGFloat(extent - 2) >= 0.75
+        }
+
+        let verticalDividers = (1..<columns).allSatisfy {
+            hasContinuousLine(vertical: true, fraction: CGFloat($0) / CGFloat(columns))
+        }
+        let horizontalDividers = (1..<rows).allSatisfy {
+            hasContinuousLine(vertical: false, fraction: CGFloat($0) / CGFloat(rows))
+        }
+        return verticalDividers && horizontalDividers
     }
 }

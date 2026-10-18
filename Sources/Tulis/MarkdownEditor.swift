@@ -188,10 +188,23 @@ struct MarkdownEditor: NSViewRepresentable {
                 guard let self, self.sourceRevision == renderRevision, self.documentURL == renderURL,
                       self.assetGeneration == renderAssetGeneration else { return }
                 self.lastRenderKey = nil
-                self.refresh()
-            }) { [weak self] range, replacement in
-                self?.replaceSource(range, replacement, expectedRevision: renderRevision)
+                 self.refresh()
+             }) { [weak self] range, replacement in
+                 self?.replaceSource(range, replacement, expectedRevision: renderRevision)
+             }
+            var hasCodeDecorations = false
+            if rendered.text.length > 0 {
+                let fullRange = NSRange(location: 0, length: rendered.text.length)
+                for key in [NSAttributedString.Key.tulisCodeBlock, .tulisInlineCode] {
+                    rendered.text.enumerateAttribute(key, in: fullRange) { value, _, stop in
+                        guard value != nil else { return }
+                        hasCodeDecorations = true
+                        stop.pointee = true
+                    }
+                    if hasCodeDecorations { break }
+                }
             }
+            view.setCodeFragmentDelegateEnabled(hasCodeDecorations)
             let scrollAnchor = ScrollAnchor.capture(
                 view: view,
                 scrollView: scrollView,
@@ -217,7 +230,6 @@ struct MarkdownEditor: NSViewRepresentable {
                 // the outer text view), so anchor only after it and the resulting layout.
                 view.layoutSubtreeIfNeeded()
                 scrollView?.contentView.layoutSubtreeIfNeeded()
-                view.textLayoutManager?.textViewportLayoutController.layoutViewport()
                 scrollAnchor.restore(view: view, scrollView: scrollView) { sourceLocation in
                     rendered.projection.displayRange(forSourceRange: NSRange(location: sourceLocation, length: 0))?.location
                 }

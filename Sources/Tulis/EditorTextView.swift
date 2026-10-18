@@ -21,11 +21,16 @@ protocol EditorTextViewHandler: AnyObject {
 /// can never become document content by accident.
 @MainActor
 final class EditorTextView: NSTextView {
+    private static let supportedDragTypes: [NSPasteboard.PasteboardType] = [
+        .fileURL, .png, .tiff, NSPasteboard.PasteboardType("public.jpeg")
+    ]
+
     weak var handler: EditorTextViewHandler?
     private var hasPendingMarkedText = false
     private var pendingMarkedValue: String?
     private var retainedContentStorage: NSTextContentStorage?
     private var retainedCodeFragmentDelegate: CodeLayoutFragmentDelegate?
+    private var isCodeFragmentDelegateEnabled = false
     private var recentlyUnmarkedValue: String?
     private var suppressNativeCommit = false
     private var ignoreStaleMarkedState = false
@@ -39,23 +44,37 @@ final class EditorTextView: NSTextView {
         let contentStorage = NSTextContentStorage()
         let layoutManager = NSTextLayoutManager()
         let codeFragmentDelegate = CodeLayoutFragmentDelegate()
-        layoutManager.delegate = codeFragmentDelegate
         let container = NSTextContainer(size: NSSize(width: 0, height: CGFloat.greatestFiniteMagnitude))
         contentStorage.addTextLayoutManager(layoutManager)
         layoutManager.textContainer = container
         self.init(frame: NSRect.zero, textContainer: container)
         retainedContentStorage = contentStorage
         retainedCodeFragmentDelegate = codeFragmentDelegate
-        registerForDraggedTypes([.fileURL, .png, .tiff, NSPasteboard.PasteboardType("public.jpeg")])
+    }
+
+    func setCodeFragmentDelegateEnabled(_ enabled: Bool) {
+        guard enabled != isCodeFragmentDelegateEnabled,
+              let layoutManager = textLayoutManager else { return }
+        layoutManager.delegate = enabled ? retainedCodeFragmentDelegate : nil
+        isCodeFragmentDelegateEnabled = enabled
     }
 
     required init?(coder: NSCoder) {
         super.init(coder: coder)
-        registerForDraggedTypes([.fileURL, .png, .tiff, NSPasteboard.PasteboardType("public.jpeg")])
     }
 
     override func viewDidMoveToWindow() {
         super.viewDidMoveToWindow()
+        if window != nil {
+            registerForDraggedTypes(Self.supportedDragTypes)
+        } else {
+            unregisterDraggedTypes()
+            // AppKit may still have a deferred drag-registration update queued for this view.
+            // Keep it alive briefly after detachment so that callback cannot target a zombie.
+            DispatchQueue.main.asyncAfter(deadline: .now() + .milliseconds(100)) { [self] in
+                _ = self
+            }
+        }
         handler?.editorWindowDidChange()
     }
 
@@ -146,7 +165,13 @@ final class EditorTextView: NSTextView {
 
     override func mouseDown(with event: NSEvent) {
         let point = convert(event.locationInWindow, from: nil)
-        let candidate = characterIndexForInsertion(at: point)
+        if toggleTaskAttachment(at: point) { return }
+        super.mouseDown(with: event)
+    }
+
+    @MainActor
+    func toggleTaskAttachment(at pointInView: NSPoint) -> Bool {
+        let candidate = characterIndexForInsertion(at: pointInView)
         if let storage = textStorage,
            candidate != NSNotFound,
            let layoutManager = textLayoutManager,
@@ -160,13 +185,13 @@ final class EditorTextView: NSTextView {
                     dx: fragment.layoutFragmentFrame.minX + textContainerOrigin.x,
                     dy: fragment.layoutFragmentFrame.minY + textContainerOrigin.y
                 )
-                if frameInTextView.contains(point) {
+                if frameInTextView.contains(pointInView) {
                     attachment.onToggle()
-                    return
+                    return true
                 }
             }
         }
-        super.mouseDown(with: event)
+        return false
     }
 
     override func copy(_ sender: Any?) {

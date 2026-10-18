@@ -75,9 +75,15 @@ final class CodeLayoutFragment: NSTextLayoutFragment {
             context.addPath(path.cgPath)
             context.fillPath()
         }
-        for bounds in inlineRects() {
-            let path = NSBezierPath(roundedRect: bounds.offsetBy(dx: point.x, dy: point.y), xRadius: 4, yRadius: 4)
-            context.addPath(path.cgPath)
+        let inlineRects = inlineRects()
+        for bounds in inlineRects {
+            let path = CGPath(
+                roundedRect: bounds.offsetBy(dx: point.x, dy: point.y),
+                cornerWidth: 4,
+                cornerHeight: 4,
+                transform: nil
+            )
+            context.addPath(path)
             context.fillPath()
         }
         context.restoreGState()
@@ -86,20 +92,34 @@ final class CodeLayoutFragment: NSTextLayoutFragment {
 
     private func inlineRects() -> [CGRect] {
         var rects: [CGRect] = []
+        var firstCandidate = 0
         for line in textLineFragments {
             let lineRange = line.characterRange
-            for inlineRange in inlineRanges {
+            let lineEnd = NSMaxRange(lineRange)
+            while firstCandidate < inlineRanges.count,
+                  NSMaxRange(inlineRanges[firstCandidate]) <= lineRange.location {
+                firstCandidate += 1
+            }
+
+            var candidate = firstCandidate
+            while candidate < inlineRanges.count,
+                  inlineRanges[candidate].location < lineEnd {
+                let inlineRange = inlineRanges[candidate]
                 let overlap = NSIntersectionRange(lineRange, inlineRange)
-                guard overlap.length > 0 else { continue }
-                let left = CGFloat(line.locationForCharacter(at: overlap.location).x)
-                let right = CGFloat(line.locationForCharacter(at: NSMaxRange(overlap)).x)
-                let typographic = line.typographicBounds
-                rects.append(CGRect(
-                    x: min(left, right) - inlinePadding,
-                    y: typographic.minY - 1,
-                    width: abs(right - left) + 2 * inlinePadding,
-                    height: typographic.height + 2
-                ))
+                if overlap.length > 0 {
+                    let left = line.typographicBounds.minX + line.glyphOrigin.x
+                        + CGFloat(line.locationForCharacter(at: overlap.location).x)
+                    let right = line.typographicBounds.minX + line.glyphOrigin.x
+                        + CGFloat(line.locationForCharacter(at: NSMaxRange(overlap)).x)
+                    let typographic = line.typographicBounds
+                    rects.append(CGRect(
+                        x: min(left, right) - inlinePadding,
+                        y: typographic.minY - 1,
+                        width: abs(right - left) + 2 * inlinePadding,
+                        height: typographic.height + 2
+                    ))
+                }
+                candidate += 1
             }
         }
         return rects

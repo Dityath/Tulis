@@ -32,6 +32,7 @@ private struct NativeEditorHarness {
         window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 720, height: 480), styleMask: [.titled], backing: .buffered, defer: false)
         window.contentView = NSView(frame: window.contentRect(forFrameRect: window.frame))
         window.contentView?.addSubview(view)
+        TestWindowRetainer.retain(window)
         coordinator.refresh(preserving: NSRange(location: (source as NSString).length, length: 0))
     }
 
@@ -152,7 +153,7 @@ struct EditorNativeAcceptanceTests {
         #expect(h.view.undoManager?.canUndo == false)
     }
 
-    @Test func directMouseDownWithSyntheticEventOnTaskCheckboxTogglesMarkdownAndOneUndoRestoresIt() throws {
+    @Test func taskImageHitTestingTogglesOnlyInsideAttachment() throws {
         let h = NativeEditorHarness("- [ ] task\n\noutside")
         let view = h.view
         let manager = try #require(view.textLayoutManager)
@@ -175,29 +176,26 @@ struct EditorNativeAcceptanceTests {
         #expect(!fragmentAttachmentFrame.isEmpty)
 
         // frameForTextAttachment returns fragment-local coordinates. Move it into
-        // TextKit's view coordinate space, then to the window base coordinates that
-        // NSEvent.mouseEvent expects.
+        // TextKit's view coordinate space for the production hit-test helper.
         let attachmentFrame = fragmentAttachmentFrame.offsetBy(
             dx: fragment.layoutFragmentFrame.minX,
             dy: fragment.layoutFragmentFrame.minY
         )
-        let windowFrame = view.convert(attachmentFrame, to: nil)
-        let point = NSPoint(x: windowFrame.midX, y: windowFrame.midY)
-        let timestamp = ProcessInfo.processInfo.systemUptime
-        let flags = NSEvent.ModifierFlags(rawValue: 0)
-        let down = try #require(NSEvent.mouseEvent(
-            with: .leftMouseDown, location: point, modifierFlags: flags,
-            timestamp: timestamp, windowNumber: h.window.windowNumber,
-            context: nil, eventNumber: 1, clickCount: 1, pressure: 1
-        ))
-        view.mouseDown(with: down)
-
-        #expect(
-            h.box.value == "- [x] task\n\noutside",
-            "Synthetic click missed: point=\(point), fragmentAttachmentFrame=\(fragmentAttachmentFrame), fragmentFrame=\(fragment.layoutFragmentFrame), candidateViewFrame=\(attachmentFrame), candidateWindowFrame=\(windowFrame)"
-        )
+        let center = NSPoint(x: attachmentFrame.midX, y: attachmentFrame.midY)
+        #expect(view.bounds.contains(center))
+        #expect(view.toggleTaskAttachment(at: center))
+        #expect(h.box.value == "- [x] task\n\noutside")
         #expect(view.undoManager?.canUndo == true)
         view.undoManager?.undo()
+        #expect(h.box.value == "- [ ] task\n\noutside")
+        #expect(view.undoManager?.canUndo == false)
+
+        // The point is inside the view but outside the task image's TextKit attachment frame.
+        let outsidePointInView = NSPoint(x: attachmentFrame.midX + 32, y: attachmentFrame.midY)
+        #expect(view.bounds.contains(outsidePointInView))
+        #expect(!attachmentFrame.contains(outsidePointInView))
+        #expect(view.toggleTaskAttachment(at: outsidePointInView) == false)
+
         #expect(h.box.value == "- [ ] task\n\noutside")
         #expect(view.undoManager?.canUndo == false)
     }

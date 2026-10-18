@@ -41,6 +41,7 @@ private struct ScrollAnchorHarness {
         scroll.autohidesScrollers = false
         scroll.autoresizingMask = [.width, .height]
         window.contentView?.addSubview(scroll)
+        TestWindowRetainer.retain(window)
         // Resolve the legacy scroller's reserved width before sizing the document.
         scroll.layoutSubtreeIfNeeded()
         let contentWidth = scroll.contentSize.width
@@ -354,6 +355,99 @@ struct ScrollAnchorTests {
             abs(documentLineDelta - clipOriginDelta) <= 1,
             "table transition reflow/scroll compensation mismatch: document-line delta=\(documentLineDelta)pt, clip-origin delta=\(clipOriginDelta)pt, viewport-caret delta=\(viewportDelta)pt; table projection compression=\(compression) UTF-16 units"
         )
+    }
+
+    @Test func selectionChangeDelegatePreservesVisibleHeadingAnchor() throws {
+        let h = ScrollAnchorHarness(source)
+        #expect(h.view.textLayoutManager != nil, "editor must remain on TextKit 2")
+        h.layoutForVisibleContent()
+        h.layoutForVisibleContent()
+
+        let heading = "anchor heading"
+        let initialHeading = h.displayRange(heading)
+        #expect(initialHeading.location != NSNotFound, "Visible heading target missing from initial projection")
+        let headingCaret = try #require(
+            initialHeading.location != NSNotFound ? NSRange(location: initialHeading.location + 2, length: 0) : nil,
+            "Unable to derive an interior heading caret"
+        )
+        var before = try #require(lineMeasurement(
+            for: headingCaret,
+            in: h.view,
+            clip: h.scroll.contentView
+        ), "Initial heading caret geometry unavailable")
+        if !before.clipRect.intersects(h.scroll.contentView.bounds) {
+            h.view.scrollRangeToVisible(headingCaret)
+            h.scroll.reflectScrolledClipView(h.scroll.contentView)
+            h.layoutForVisibleContent(target: headingCaret)
+            before = try #require(lineMeasurement(
+                for: headingCaret,
+                in: h.view,
+                clip: h.scroll.contentView
+            ), "Heading caret geometry unavailable after making it visible")
+        }
+        #expect(before.clipRect.intersects(h.scroll.contentView.bounds), "Heading caret must be visible before selection movement")
+        let sourceBefore = h.box.value
+        let initialViewportY = before.viewportCaretY
+
+        // Keep the real delegate path enabled: setSelectedRange must reach
+        // textViewDidChangeSelection and its projection refresh without a manual refresh.
+        h.view.delegate = h.coordinator
+        h.view.setSelectedRange(headingCaret)
+
+        let sourceHeading = h.sourceRange("## anchor heading")
+        #expect(sourceHeading.location != NSNotFound, "Source heading target missing")
+        let revealedHeadingRange = h.displayRange("## anchor heading")
+        #expect(revealedHeadingRange.location != NSNotFound, "Selection change did not reveal heading Markdown markers")
+        let refreshedCaret = try #require(
+            revealedHeadingRange.location != NSNotFound
+                ? NSRange(location: revealedHeadingRange.location + 5, length: 0)
+                : nil,
+            "Unable to derive heading caret after Markdown markers were revealed"
+        )
+        let afterDelegate = try #require(lineMeasurement(
+            for: refreshedCaret,
+            in: h.view,
+            clip: h.scroll.contentView,
+            performViewportLayout: false
+        ), "Heading caret geometry unavailable immediately after delegate refresh")
+        let delegateViewportY = afterDelegate.viewportCaretY
+
+        // Force the target and viewport layout once after the selection callback.
+        h.layoutForVisibleContent(target: refreshedCaret)
+        let afterLayout = try #require(lineMeasurement(
+            for: refreshedCaret,
+            in: h.view,
+            clip: h.scroll.contentView,
+            performViewportLayout: false
+        ), "Heading caret geometry unavailable after target/viewport layout")
+        #expect(afterLayout.clipRect.intersects(h.scroll.contentView.bounds), "Heading caret must remain visible after selection refresh")
+        #expect(h.view.textLayoutManager != nil, "Selection refresh switched away from TextKit 2")
+        #expect(h.box.value == sourceBefore, "Selection refresh mutated source Markdown")
+
+        let expectedSourceSelection = NSRange(location: sourceHeading.location + 5, length: 0)
+        #expect(
+            h.view.selectedRange() == refreshedCaret,
+            "Display selection should follow the revealed heading source spelling, corresponding to source position \(expectedSourceSelection)"
+        )
+        #expect(
+            refreshedCaret.location - revealedHeadingRange.location == expectedSourceSelection.location - sourceHeading.location,
+            "Selected display offset should map to the same interior offset in the source heading"
+        )
+
+        let nativeSelectionDelta = delegateViewportY - initialViewportY
+        let postSelectionLayoutDelta = afterLayout.viewportCaretY - delegateViewportY
+        print("[ScrollAnchor] delegate heading selection: selection/delegate viewport delta=\(nativeSelectionDelta)pt, subsequent layout delta=\(postSelectionLayoutDelta)pt")
+        if abs(nativeSelectionDelta) <= 1 {
+            #expect(
+                abs(afterLayout.viewportCaretY - initialViewportY) <= 1,
+                "Selection delegate refresh shifted the previously visible heading anchor by \(afterLayout.viewportCaretY - initialViewportY)pt"
+            )
+        } else {
+            #expect(
+                abs(postSelectionLayoutDelta) <= 1,
+                "Target/viewport layout added \(postSelectionLayoutDelta)pt shift after selection itself moved the heading anchor by \(nativeSelectionDelta)pt"
+            )
+        }
     }
 
     private func viewportRelativeY(_ rect: NSRect, in clip: NSClipView) -> CGFloat {

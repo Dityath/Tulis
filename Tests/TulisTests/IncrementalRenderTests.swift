@@ -31,6 +31,7 @@ private struct IncrementalHarness {
         window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 720, height: 480), styleMask: [.titled], backing: .buffered, defer: false)
         window.contentView = NSView(frame: window.contentRect(forFrameRect: window.frame))
         window.contentView?.addSubview(view)
+        TestWindowRetainer.retain(window)
         coordinator.refresh(preserving: NSRange(location: 0, length: 0))
     }
 

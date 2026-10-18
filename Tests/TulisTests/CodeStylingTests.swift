@@ -27,6 +27,7 @@ private struct CodeStylingHarness {
         view.handler = coordinator
         view.delegate = coordinator
         coordinator.attach(view)
+        view.textContainerInset = NSSize(width: 20, height: 12)
         window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 760, height: 420), styleMask: [.titled], backing: .buffered, defer: false)
         let content = NSView(frame: window.contentRect(forFrameRect: window.frame))
         window.contentView = content
@@ -35,6 +36,7 @@ private struct CodeStylingHarness {
         view.textContainer?.widthTracksTextView = true
         view.textContainer?.containerSize = NSSize(width: content.bounds.width, height: CGFloat.greatestFiniteMagnitude)
         content.addSubview(view)
+        TestWindowRetainer.retain(window)
         coordinator.refresh(preserving: NSRange(location: 0, length: 0))
     }
 
@@ -149,6 +151,14 @@ struct CodeStylingTests {
         let lineRect = line.typographicBounds.offsetBy(dx: fragment.layoutFragmentFrame.minX + h.view.textContainerOrigin.x,
                                                        dy: fragment.layoutFragmentFrame.minY + h.view.textContainerOrigin.y)
         let codePatch = NSRect(x: lineEndX + 3, y: lineRect.midY - 3, width: 8, height: 6)
+        let openingFence = h.range("```swift")
+        #expect(openingFence.location != NSNotFound, "active projection must expose the opening fence")
+        let openingLocation = try #require(contentManager.location(contentManager.documentRange.location, offsetBy: openingFence.location))
+        let openingFragment = try #require(manager.textLayoutFragment(for: openingLocation))
+        let openingBlockRect = NSRect(x: openingFragment.layoutFragmentFrame.minX + h.view.textContainerOrigin.x - 8,
+                                      y: openingFragment.layoutFragmentFrame.minY + h.view.textContainerOrigin.y + openingFragment.renderingSurfaceBounds.minY,
+                                      width: max(h.view.textContainer?.size.width ?? 0, openingFragment.renderingSurfaceBounds.width) + 16,
+                                      height: openingFragment.renderingSurfaceBounds.height)
         let codeBlockRect = NSRect(x: fragment.layoutFragmentFrame.minX + h.view.textContainerOrigin.x - 8,
                                    y: fragment.layoutFragmentFrame.minY + h.view.textContainerOrigin.y + fragment.renderingSurfaceBounds.minY,
                                    width: max(h.view.textContainer?.size.width ?? 0, fragment.renderingSurfaceBounds.width) + 16,
@@ -164,6 +174,8 @@ struct CodeStylingTests {
         #expect(!codeBlockRect.intersects(outsideRect), "comparison paragraph line must be outside the code-block rect")
         let outsidePatch = NSRect(x: codePatch.minX, y: outsideRect.midY - 3, width: codePatch.width, height: codePatch.height)
         #expect(outsidePatch.minX == codePatch.minX, "comparison patch must use the same x coordinate")
+        let roundedTopLeftPoint = NSPoint(x: openingBlockRect.minX + 0.5, y: openingBlockRect.minY + 0.5)
+        #expect(openingBlockRect.contains(roundedTopLeftPoint), "rounded-corner sample must be within the opening-fence code-block bounds")
         let bitmap = try #require(h.view.bitmapImageRepForCachingDisplay(in: h.view.bounds))
         h.view.cacheDisplay(in: h.view.bounds, to: bitmap)
         let scaleX = CGFloat(bitmap.pixelsWide) / h.view.bounds.width
@@ -172,6 +184,89 @@ struct CodeStylingTests {
         let outsideColor = try patchAverage(bitmap, rect: outsidePatch, scaleX: scaleX, scaleY: scaleY)
         #expect(colorDistance(codeColor, outsideColor) > 0.025,
                 "bitmap patch to the right of fenced code should differ from nearby editor background; code=\(codeColor), outside=\(outsideColor)")
+        #expect(h.view.bounds.contains(roundedTopLeftPoint), "rounded-corner pixel must remain within the editor viewport")
+        let cornerColor = try pixelColor(at: roundedTopLeftPoint, bitmap: bitmap, scaleX: scaleX, scaleY: scaleY)
+        #expect(colorDistance(cornerColor, outsideColor) < 0.025,
+                "fenced code top-left corner must retain editor background outside the rounded path; corner=\(cornerColor), outside=\(outsideColor)")
+    }
+
+    @Test("inline code paints padded pixels with a rounded corner")
+    func inlineCodeBackgroundIsPainted() throws {
+        let h = CodeStylingHarness(source)
+        let inline = h.range("small code")
+        #expect(inline.location != NSNotFound)
+        let storage = try #require(h.view.textStorage)
+        #expect(storage.attribute(.tulisInlineCode, at: inline.location, effectiveRange: nil) as? Bool == true)
+        #expect(storage.attribute(.backgroundColor, at: inline.location, effectiveRange: nil) == nil)
+
+        h.window.displayIfNeeded()
+        h.view.layoutSubtreeIfNeeded()
+        let manager = try #require(h.view.textLayoutManager, "Editor must remain on TextKit 2")
+        let contentManager = try #require(manager.textContentManager)
+        manager.ensureLayout(for: contentManager.documentRange)
+        manager.textViewportLayoutController.layoutViewport()
+
+        let globalInlineLocation = try #require(contentManager.location(contentManager.documentRange.location, offsetBy: inline.location))
+        let fragment = try #require(manager.textLayoutFragment(for: globalInlineLocation))
+        #expect(fragment is CodeLayoutFragment,
+                "inline text must use CodeLayoutFragment; actual fragment type=\(String(describing: type(of: fragment)))")
+        #expect(fragment.state == .layoutAvailable)
+        let textElement = try #require(fragment.textElement)
+        let elementRange = try #require(textElement.elementRange)
+        let elementStart = contentManager.offset(from: contentManager.documentRange.location, to: elementRange.location)
+        let elementEnd = contentManager.offset(from: contentManager.documentRange.location, to: elementRange.endLocation)
+        #expect(elementStart >= 0 && elementEnd >= elementStart)
+        let elementText = (h.view.string as NSString).substring(with: NSRange(location: elementStart, length: elementEnd - elementStart))
+        let elementInline = NSRange(location: inline.location - elementStart, length: inline.length)
+        #expect(elementInline.location >= 0 && NSMaxRange(elementInline) <= (elementText as NSString).length,
+                "global display range must map into the selected text element")
+        #expect((elementText as NSString).substring(with: elementInline) == "small code")
+        let line = try #require(fragment.textLineFragment(for: globalInlineLocation, isUpstreamAffinity: false))
+        #expect(line.characterRange.location <= elementInline.location && NSMaxRange(line.characterRange) >= NSMaxRange(elementInline),
+                "line range must cover the inline-code run in element-relative coordinates")
+
+        let lineOriginX = line.typographicBounds.minX + line.glyphOrigin.x
+        let runLeft = lineOriginX + CGFloat(line.locationForCharacter(at: elementInline.location).x)
+        let runRight = lineOriginX + CGFloat(line.locationForCharacter(at: NSMaxRange(elementInline)).x)
+        let localInlineRect = NSRect(x: min(runLeft, runRight) - 3,
+                                     y: line.typographicBounds.minY - 1,
+                                width: abs(runRight - runLeft) + 6,
+                                height: line.typographicBounds.height + 2)
+        let fragmentOffset = fragment.layoutFragmentFrame.origin
+        let containerOffset = h.view.textContainerOrigin
+        let fragmentX = fragmentOffset.x + containerOffset.x
+        let fragmentY = fragmentOffset.y + containerOffset.y
+        let inlineRect = localInlineRect.offsetBy(dx: fragmentX, dy: fragmentY)
+        let gapStart = lineOriginX + CGFloat(line.locationForCharacter(at: elementInline.location + 5).x) + fragmentX
+        let gapEnd = lineOriginX + CGFloat(line.locationForCharacter(at: elementInline.location + 6).x) + fragmentX
+        let lineMidY = line.typographicBounds.midY + fragmentY
+        let gapPatch = NSRect(x: (gapStart + gapEnd) / 2 - 1,
+                              y: lineMidY - 1, width: 2, height: 2)
+        #expect(gapStart < gapEnd, "the space between inline words must have a measurable width")
+        #expect(gapPatch.minX >= gapStart && gapPatch.maxX <= gapEnd,
+                "the inline sample must remain within the uninked inter-word gap")
+        #expect(inlineRect.contains(gapPatch), "inter-word sample must lie within the inline background")
+        let cornerPoint = NSPoint(x: inlineRect.minX + 0.5, y: inlineRect.minY + 0.5)
+        let gapOutside = NSRect(x: gapPatch.minX, y: inlineRect.maxY + 3,
+                                width: gapPatch.width, height: gapPatch.height)
+        #expect(gapOutside.minY >= inlineRect.maxY + 3,
+                "comparison patch must be at least 3pt below the rounded inline box")
+        #expect(gapOutside.maxY < h.view.bounds.maxY,
+                "below-box comparison pixels must remain in the editor viewport")
+        let bitmap = try #require(h.view.bitmapImageRepForCachingDisplay(in: h.view.bounds))
+        h.view.cacheDisplay(in: h.view.bounds, to: bitmap)
+        let scaleX = CGFloat(bitmap.pixelsWide) / h.view.bounds.width
+        let scaleY = CGFloat(bitmap.pixelsHigh) / h.view.bounds.height
+
+        let gapColor = try patchAverage(bitmap, rect: gapPatch, scaleX: scaleX, scaleY: scaleY)
+        let outsideColor = try patchAverage(bitmap, rect: gapOutside, scaleX: scaleX, scaleY: scaleY)
+        #expect(colorDistance(gapColor, outsideColor) > 0.025,
+                "inline background at the inter-word gap must differ from pixels below its rounded box; gap=\(gapColor), outside=\(outsideColor), distance=\(colorDistance(gapColor, outsideColor))")
+        #expect(inlineRect.contains(cornerPoint), "rounded-corner sample must be within the inline box bounds")
+        #expect(h.view.bounds.contains(cornerPoint), "rounded-corner pixel must remain within the editor viewport")
+        let cornerColor = try pixelColor(at: cornerPoint, bitmap: bitmap, scaleX: scaleX, scaleY: scaleY)
+        #expect(colorDistance(cornerColor, outsideColor) < 0.025,
+                "inline top-left rounded corner must match surrounding editor background; corner=\(cornerColor), outside=\(outsideColor), distance=\(colorDistance(cornerColor, outsideColor))")
     }
 
     private func patchAverage(_ bitmap: NSBitmapImageRep, rect: NSRect, scaleX: CGFloat, scaleY: CGFloat) throws -> (CGFloat, CGFloat, CGFloat) {
@@ -183,14 +278,25 @@ struct CodeStylingTests {
         var red: CGFloat = 0, green: CGFloat = 0, blue: CGFloat = 0, count: CGFloat = 0
         for x in x0..<x1 {
             for viewY in y0..<y1 {
-                // AppKit view coordinates are bottom-up relative to bitmap pixel rows.
-                let y = bitmap.pixelsHigh - 1 - viewY
+                // Cached bitmap samples use top-origin rows matching rendered view coordinates.
+                let y = viewY
                 guard let color = bitmap.colorAt(x: x, y: y)?.usingColorSpace(.deviceRGB) else { continue }
                 red += color.redComponent; green += color.greenComponent; blue += color.blueComponent; count += 1
             }
         }
         guard count > 0 else { throw TestFailure("empty bitmap sampling region") }
         return (red / count, green / count, blue / count)
+    }
+
+    private func pixelColor(at viewPoint: NSPoint, bitmap: NSBitmapImageRep, scaleX: CGFloat, scaleY: CGFloat) throws -> (CGFloat, CGFloat, CGFloat) {
+        let x = Int(floor(viewPoint.x * scaleX))
+        // Cached bitmap samples use top-origin rows matching rendered view coordinates.
+        let y = Int(floor(viewPoint.y * scaleY))
+        guard x >= 0, x < bitmap.pixelsWide, y >= 0, y < bitmap.pixelsHigh,
+              let color = bitmap.colorAt(x: x, y: y)?.usingColorSpace(.deviceRGB) else {
+            throw TestFailure("pixel sample is outside the bitmap or has no deviceRGB color")
+        }
+        return (color.redComponent, color.greenComponent, color.blueComponent)
     }
 
     private func colorDistance(_ a: (CGFloat, CGFloat, CGFloat), _ b: (CGFloat, CGFloat, CGFloat)) -> CGFloat {

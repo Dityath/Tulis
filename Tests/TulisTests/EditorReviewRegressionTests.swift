@@ -34,6 +34,7 @@ private struct ReviewEditorHarness {
         scroll = NSScrollView(frame: window.contentView!.bounds)
         scroll.documentView = view
         window.contentView?.addSubview(scroll)
+        TestWindowRetainer.retain(window)
         coordinator.refresh(preserving: NSRange(location: (source as NSString).length, length: 0))
     }
 
@@ -143,6 +144,10 @@ struct EditorReviewRegressionTests {
         first.nextKeyView = second
         second.nextKeyView = h.view
         h.window.makeKeyAndOrderFront(nil)
+        defer {
+            h.window.makeFirstResponder(h.view)
+            h.window.orderOut(nil)
+        }
         h.window.makeFirstResponder(first)
         let firstEditor = try #require(first.currentEditor() as? NSTextView)
         firstEditor.setSelectedRange(NSRange(location: 0, length: (firstEditor.string as NSString).length))
