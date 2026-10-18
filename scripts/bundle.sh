@@ -11,8 +11,8 @@ if [[ "${1:-}" == "debug" || "${1:-}" == "release" ]]; then
   shift
 fi
 BUILD_ARGS=("$@")
-swift build -c "$CONFIG" "${BUILD_ARGS[@]}"
-BIN_DIR="$(swift build -c "$CONFIG" "${BUILD_ARGS[@]}" --show-bin-path)"
+swift build -c "$CONFIG" ${BUILD_ARGS[@]+"${BUILD_ARGS[@]}"}
+BIN_DIR="$(swift build -c "$CONFIG" ${BUILD_ARGS[@]+"${BUILD_ARGS[@]}"} --show-bin-path)"
 
 APP="build/Tulis.app"
 rm -rf "$APP"
