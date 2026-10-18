@@ -1,12 +1,18 @@
 #!/usr/bin/env bash
 # Builds Tulis and wraps the executable into build/Tulis.app.
-# Usage: scripts/bundle.sh [debug|release]   (default: release)
+# Usage: scripts/bundle.sh [debug|release] [swift build options...]
+# Defaults to release and forwards build options such as --scratch-path.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
-CONFIG="${1:-release}"
-swift build -c "$CONFIG"
-BIN_DIR="$(swift build -c "$CONFIG" --show-bin-path)"
+CONFIG=release
+if [[ "${1:-}" == "debug" || "${1:-}" == "release" ]]; then
+  CONFIG="$1"
+  shift
+fi
+BUILD_ARGS=("$@")
+swift build -c "$CONFIG" "${BUILD_ARGS[@]}"
+BIN_DIR="$(swift build -c "$CONFIG" "${BUILD_ARGS[@]}" --show-bin-path)"
 
 APP="build/Tulis.app"
 rm -rf "$APP"

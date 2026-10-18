@@ -25,11 +25,29 @@ scripts/bundle.sh               # build build/Tulis.app (release)
 open build/Tulis.app
 ```
 
-## Status (v0.1)
+## Editing
 
 - Open / save / new `.md` and `.txt` via the standard document system (autosave, versions, tabs)
-- Live styling: headings, bold, italic, strikethrough, inline code, fenced code blocks,
-  links, block quotes, thematic breaks; Markdown punctuation is dimmed
+- Live styling for headings, bold, italic, strikethrough, inline code, fenced code blocks,
+  links, block quotes, and thematic breaks. Markdown symbols are hidden outside the selection
+- Format shortcuts: ⌘B bold, ⌘I italic, ⌘K link, ⌘1–⌘6 headings, and ⌘0 paragraph;
+  the same commands are available in the Format and Paragraph menus
+- Bullet, numbered, nested, and task lists. Enter continues list items; Tab / Shift+Tab
+  changes nesting. Clicking a task checkbox updates its Markdown source.
+- Find and Replace through the native find bar, against Markdown source
+- Fenced-code token styling for Swift, JavaScript (JS, ECMAScript), TypeScript (TS),
+  JSON, Python (PY), and Bash (Shell, SH); other languages use plain code styling
+- Local images display inline. Paste or drop an image into a saved document to copy it
+  into a sibling `<document>.assets/` folder and insert a Markdown reference. Image
+  insertion in an unsaved document asks you to save first; remote images are not fetched.
+  Undo removes the reference but keeps the copied asset.
+- Markdown tables display as grids with editable cells, row and column controls, and
+  per-column alignment controls
+- Auto-pairing for supported Markdown delimiters and brackets
 - Light / dark mode via system colors
 
-Missing features compared to Typora, by priority: [docs/feature-gaps.md](docs/feature-gaps.md).
+Priority 1 implementation is present; native GUI acceptance and manual appearance checks
+are still pending. See the [manual verification checklist](docs/priority-1-verification.md)
+and its [fixture](docs/fixtures/priority-1.md). Priority 2–4 remain open.
+
+Remaining gaps compared to Typora, by priority: [docs/feature-gaps.md](docs/feature-gaps.md).

@@ -29,7 +29,8 @@ enum EditorTheme {
         ]
     }
 
-    /// Resets `storage` to body text, then layers spans in order; syntax markers go last.
+    /// Applies styling for ordinary source text. Projected renderers should map spans
+    /// through `MarkdownProjection` before calling this so hidden delimiters stay hidden.
     static func apply(_ spans: [MarkdownSpan], to storage: NSTextStorage) {
         let whole = NSRange(location: 0, length: storage.length)
         storage.setAttributes(baseAttributes, range: whole)

@@ -4,28 +4,34 @@ Daftar fitur yang ada di Typora tapi belum ada di Tulis v0.1.
 Sumber pembanding: fitur publik Typora dan hasil studi bundle di
 [typora-architecture-study.md](typora-architecture-study.md).
 
-**Sudah ada di v0.1:** buka/simpan/baru `.md` & `.txt` (autosave, versi, tab bawaan macOS),
+**Baseline v0.1:** buka/simpan/baru `.md` & `.txt` (autosave, versi, tab bawaan macOS),
 styling langsung untuk heading, tebal, miring, coret, kode inline, code block, link,
-kutipan, garis pemisah; simbol Markdown dipudarkan; mode terang/gelap.
+kutipan, garis pemisah, dan mode terang/gelap. Implementasi P1 beserta status verifikasinya
+dicatat di bawah.
 
 ---
 
 ## Prioritas 1 — Inti pengalaman mengetik
 
-- [ ] **Sembunyikan simbol Markdown** (`#`, `**`, fence, dll.) saat kursor di luar blok tersebut — sekarang hanya dipudarkan
-- [ ] **List** bullet, bernomor, dan bersarang — styling + indent
-- [ ] Lanjut otomatis item list saat Enter; Enter di item kosong mengakhiri list
-- [ ] Tab / Shift+Tab untuk indent / outdent item list
-- [ ] **Task list** `- [ ]` / `- [x]` dengan checkbox yang bisa diklik
-- [ ] **Shortcut format**: ⌘B tebal, ⌘I miring, ⌘K link, ⌘1–6 heading, ⌘0 paragraf
-- [ ] Menu **Format** dan **Paragraph** di menu bar
-- [ ] **Syntax highlighting** di code block sesuai bahasa (info string)
-- [ ] **Gambar tampil inline** (`NSTextAttachment`)
-- [ ] Paste / drag-drop gambar → otomatis disalin ke folder aset + sisipkan sintaks
-- [ ] **Tabel** tampil sebagai grid
-- [ ] Edit tabel: tambah/hapus baris & kolom, atur perataan
-- [ ] **Find & Replace** (aktifkan `usesFindBar` di `NSTextView`)
-- [ ] Auto-pair simbol dan kurung (`**`, `` ` ``, `(`, `[`, `"`)
+Implementasi sumber untuk seluruh item P1 sudah tersedia. Status ini mencatat adanya
+implementasi, bukan kelulusan penerimaan GUI: pengujian editor native dan pemeriksaan
+manual pada aplikasi macOS masih perlu dicatat. Ikuti [checklist verifikasi](priority-1-verification.md)
+dan [fixture](fixtures/priority-1.md).
+
+- [x] **Sembunyikan simbol Markdown** (`#`, `**`, fence, dll.) saat kursor di luar blok tersebut
+- [x] **List** bullet, bernomor, dan bersarang — styling + indent
+- [x] Lanjut otomatis item list saat Enter; Enter di item kosong mengakhiri list
+- [x] Tab / Shift+Tab untuk indent / outdent item list; outdent item root yang tidak valid tidak mengubah sumber
+- [x] **Task list** `- [ ]` / `- [x]` dengan checkbox yang bisa diklik
+- [x] **Shortcut format**: ⌘B tebal, ⌘I miring, ⌘K link, ⌘1–6 heading, ⌘0 paragraf
+- [x] Menu **Format** dan **Paragraph** di menu bar
+- [x] **Syntax highlighting** untuk Swift, JavaScript (JS, ECMAScript), TypeScript (TS), JSON, Python (PY), Bash (Shell, SH); bahasa tak dikenal memakai styling kode biasa
+- [x] **Gambar lokal tampil inline**; path relatif diselesaikan terhadap dokumen. Gambar remote tidak diambil.
+- [x] Paste / drag-drop gambar ke dokumen tersimpan → disalin ke `<nama-dokumen>.assets/` sebelum sintaks disisipkan. Dokumen yang belum tersimpan meminta lokasi simpan; kegagalan impor tidak mengubah sumber. Undo menghapus referensi Markdown tetapi mempertahankan aset hasil salinan.
+- [x] **Tabel** tampil sebagai grid
+- [x] Edit sel tabel, tambah/hapus baris atau kolom terakhir, atur perataan kolom
+- [x] **Find & Replace** dengan find bar native pada sumber Markdown
+- [x] Auto-pair delimiter Markdown dan kurung yang didukung
 
 ## Prioritas 2 — Workspace & navigasi
 
@@ -72,9 +78,9 @@ kutipan, garis pemisah; simbol Markdown dipudarkan; mode terang/gelap.
 
 ## Teknis / non-fitur
 
-- [ ] **Styling incremental** — sekarang seluruh dokumen di-parse ulang tiap ketikan; perlu hanya blok yang berubah agar cepat di dokumen besar
+- [ ] **Styling incremental** — dokumen masih di-parse ulang setiap ketikan; dampak performa pada dokumen besar belum diukur
 - [ ] Aktifkan **spell check** secara eksplisit
-- [ ] Test untuk layer editor (bukan hanya `TulisCore`)
+- [ ] Pengujian interaksi editor native dan pemeriksaan manual GUI — masih tertunda
 
 ---
 

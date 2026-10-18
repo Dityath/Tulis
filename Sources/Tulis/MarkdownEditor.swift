@@ -2,61 +2,606 @@ import AppKit
 import SwiftUI
 import TulisCore
 
-/// TextKit 2 `NSTextView` that keeps Markdown as plain text and restyles it live.
+/// NSTextView is a display projection. `Coordinator.source` is the only editable document value.
 struct MarkdownEditor: NSViewRepresentable {
     @Binding var text: String
+    var documentURL: URL? = nil
+    var commandTarget: EditorCommandTarget? = nil
 
-    func makeCoordinator() -> Coordinator {
-        Coordinator(text: $text)
-    }
+    func makeCoordinator() -> Coordinator { Coordinator(text: $text, documentURL: documentURL, commandTarget: commandTarget) }
 
     func makeNSView(context: Context) -> NSScrollView {
-        let scrollView = NSTextView.scrollableTextView()
-        let textView = scrollView.documentView as! NSTextView
-        textView.isRichText = false
-        textView.allowsUndo = true
-        textView.isAutomaticQuoteSubstitutionEnabled = false
-        textView.isAutomaticDashSubstitutionEnabled = false
-        textView.isAutomaticTextReplacementEnabled = false
-        textView.textContainerInset = NSSize(width: 48, height: 32)
-        textView.font = EditorTheme.bodyFont
-        textView.typingAttributes = EditorTheme.baseAttributes
-        textView.delegate = context.coordinator
-        textView.string = text
-
-        context.coordinator.textView = textView
-        context.coordinator.restyle()
-        return scrollView
+        let scroll = NSScrollView()
+        scroll.hasVerticalScroller = true
+        scroll.hasHorizontalScroller = false
+        scroll.autohidesScrollers = true
+        let view = EditorTextView(usingTextLayoutManager: true)
+        view.minSize = NSSize(width: 0, height: 0)
+        view.maxSize = NSSize(width: CGFloat.greatestFiniteMagnitude, height: CGFloat.greatestFiniteMagnitude)
+        view.isVerticallyResizable = true
+        view.isHorizontallyResizable = false
+        view.autoresizingMask = [.width]
+        view.textContainer?.widthTracksTextView = true
+        view.isRichText = true // required for projection-only attachments; source input remains plain text.
+        view.importsGraphics = false
+        view.allowsUndo = true
+        view.usesFindBar = true
+        view.isAutomaticQuoteSubstitutionEnabled = false
+        view.isAutomaticDashSubstitutionEnabled = false
+        view.isAutomaticTextReplacementEnabled = false
+        view.textContainerInset = NSSize(width: 48, height: 32)
+        view.font = EditorTheme.bodyFont
+        view.delegate = context.coordinator
+        view.handler = context.coordinator
+        scroll.documentView = view
+        context.coordinator.attach(view, scrollView: scroll)
+        context.coordinator.refresh()
+        return scroll
     }
 
-    func updateNSView(_ scrollView: NSScrollView, context: Context) {
-        guard let textView = context.coordinator.textView, textView.string != text else { return }
-        textView.string = text
-        context.coordinator.restyle()
+    func updateNSView(_ scroll: NSScrollView, context: Context) {
+        context.coordinator.text = $text
+        context.coordinator.bind(commandTarget: commandTarget)
+        context.coordinator.synchronize(source: text, documentURL: documentURL)
     }
 
     @MainActor
-    final class Coordinator: NSObject, NSTextViewDelegate {
+    final class Coordinator: NSObject, NSTextViewDelegate, EditorTextViewHandler {
         var text: Binding<String>
-        weak var textView: NSTextView?
+        var source: String
+        var documentURL: URL?
+        private weak var commandTarget: EditorCommandTarget?
+        private var availabilityUpdateScheduled = false
+        private var findBarObservation: NSKeyValueObservation?
+        private weak var scrollView: NSScrollView?
+        private var lastFindBarVisible = false
+        private var pendingImageImport: (data: Data, ext: String, range: NSRange, date: Date)?
+        /// True when no NSDocument save callback confirms the save, so the import is only a best-effort fallback.
+        private var pendingImageImportIsUnconfirmed = false
+        private var pendingSaveImport: (data: Data, ext: String, range: NSRange)?
+        private static let pendingImportLifetime: TimeInterval = 60
+        weak var textView: EditorTextView?
+        private let presentation = EditorPresentation()
+        private var projection: MarkdownProjection?
+        private var analysisCache: (revision: UInt64, analysis: MarkdownAnalysis)?
+        private var lastRenderKey: String?
+        private var isApplyingProjection = false
+        private var isComposing = false
+        private var isCancellingMarkedText = false
+        private var markedSourceRange: NSRange?
+        private var revealAll = false
+        private var sourceRevision: UInt64 = 0
+        private var isFindReplacementBatch = false
+        private var findBatchSource: String?
+        private var findBatchSelection: NSRange?
+        private var findBatchAllowsUndo = true
+        private var pinnedTableRange: NSRange?
+        private var assetGeneration: UInt64 = 0
 
-        init(text: Binding<String>) {
+        init(text: Binding<String>, documentURL: URL?, commandTarget: EditorCommandTarget? = nil) {
             self.text = text
+            self.source = text.wrappedValue
+            self.documentURL = documentURL
+            self.commandTarget = commandTarget
+            super.init()
+            commandTarget?.coordinator = self
+        }
+
+        func attach(_ view: EditorTextView, scrollView scroll: NSScrollView? = nil) {
+            textView = view
+            scrollView = scroll
+            findBarObservation = nil
+            if let scroll {
+                lastFindBarVisible = scroll.isFindBarVisible
+                findBarObservation = scroll.observe(\.isFindBarVisible, options: [.new]) { [weak self] _, _ in
+                    Task { @MainActor in self?.syncFindBarVisibility() }
+                }
+            }
+            updateCommandAvailability()
+        }
+
+        func bind(commandTarget target: EditorCommandTarget?) {
+            guard let target, commandTarget !== target else { return }
+            commandTarget = target
+            target.coordinator = self
+            updateCommandAvailability()
+        }
+
+        func editorWindowDidChange() {
+            presentation.invalidateAssets()
+            updateCommandAvailability()
+            scheduleCompletePendingImageImport()
+        }
+
+        /// The find bar's own Done button and Escape bypass performTextFinderAction.
+        private func syncFindBarVisibility() {
+            guard let scroll = scrollView else { return }
+            let visible = scroll.isFindBarVisible
+            guard visible != lastFindBarVisible else { return }
+            lastFindBarVisible = visible
+            setFindVisible(visible)
+        }
+
+        /// Deferred so @Published values never change during a SwiftUI view update.
+        private func updateCommandAvailability() {
+            guard commandTarget != nil, !availabilityUpdateScheduled else { return }
+            availabilityUpdateScheduled = true
+            DispatchQueue.main.async { [weak self] in
+                MainActor.assumeIsolated {
+                    guard let self else { return }
+                    self.availabilityUpdateScheduled = false
+                    self.commandTarget?.update(isActive: self.textView?.window != nil,
+                                               hasSelection: self.sourceSelection.length > 0)
+                }
+            }
+        }
+
+        func synchronize(source value: String, documentURL newDocumentURL: URL?) {
+            let sourceChanged = value != source
+            let urlChanged = newDocumentURL != documentURL
+            guard sourceChanged || urlChanged else { return }
+            documentURL = newDocumentURL
+            if sourceChanged {
+                pendingImageImport = nil
+                pendingImageImportIsUnconfirmed = false
+                pendingSaveImport = nil
+                source = value
+                sourceRevision &+= 1
+                analysisCache = nil
+                // A SwiftUI document replacement establishes a new undo baseline.
+                textView?.undoManager?.removeAllActions()
+            }
+            if urlChanged { assetGeneration &+= 1 }
+            lastRenderKey = nil
+            refresh()
+            if urlChanged { scheduleCompletePendingImageImport() }
+        }
+
+        func refresh(preserving selection: NSRange? = nil) {
+            guard let view = textView, !isComposing else { return }
+            let currentSelection = selection ?? sourceSelection
+            let analysis: MarkdownAnalysis
+            if let cached = analysisCache, cached.revision == sourceRevision {
+                analysis = cached.analysis
+            } else {
+                analysis = MarkdownAnalysis(source: source)
+                analysisCache = (sourceRevision, analysis)
+            }
+            if let pinnedTableRange, !analysis.tables.contains(where: { $0.range == pinnedTableRange }) {
+                self.pinnedTableRange = nil
+            }
+            let renderKey = makeRenderKey(analysis: analysis, selection: currentSelection)
+            if renderKey == lastRenderKey, let projection {
+                self.projection = projection
+                setDisplaySelection(currentSelection, in: projection, view: view)
+                updateCommandAvailability()
+                return
+            }
+            let renderRevision = sourceRevision
+            let renderURL = documentURL
+            let renderAssetGeneration = assetGeneration
+            let tableFocus = pinnedTableRange.flatMap { focusedTableToken(range: $0, in: view) }
+            let rendered = presentation.render(analysis: analysis, selection: currentSelection,
+                                               documentURL: documentURL, revealAll: revealAll,
+                                               forcedRenderedTableRanges: pinnedTableRange.map { [$0] } ?? [],
+                                               onAssetsReady: { [weak self] in
+                guard let self, self.sourceRevision == renderRevision, self.documentURL == renderURL,
+                      self.assetGeneration == renderAssetGeneration else { return }
+                self.lastRenderKey = nil
+                self.refresh()
+            }) { [weak self] range, replacement in
+                self?.replaceSource(range, replacement, expectedRevision: renderRevision)
+            }
+            projection = rendered.projection
+            lastRenderKey = renderKey
+            isApplyingProjection = true
+            view.textStorage?.setAttributedString(rendered.text)
+            setDisplaySelection(currentSelection, in: rendered.projection, view: view)
+            if let pinnedTableRange, let attachment = tableAttachment(range: pinnedTableRange, in: view) {
+                attachment.restoreFocus(tableFocus)
+            }
+            view.typingAttributes = EditorTheme.baseAttributes
+            isApplyingProjection = false
+            updateCommandAvailability()
+        }
+
+        private func setDisplaySelection(_ selection: NSRange, in projection: MarkdownProjection, view: NSTextView) {
+            let displaySelection = projection.displayRange(forSourceRange: selection) ?? NSRange(location: 0, length: 0)
+            let length = projection.string.utf16.count
+            if displaySelection.location <= length, displaySelection.length <= length - displaySelection.location {
+                isApplyingProjection = true
+                view.setSelectedRange(displaySelection)
+                isApplyingProjection = false
+            }
+        }
+
+        private func makeRenderKey(analysis: MarkdownAnalysis, selection: NSRange) -> String {
+            func active(_ range: NSRange) -> Bool {
+                if selection.length > 0 { return NSIntersectionRange(range, selection).length > 0 }
+                return selection.location >= range.location && selection.location <= NSMaxRange(range)
+            }
+            let activeBlocks = analysis.blocks.filter { active($0.range) }.map(\.id)
+            let activeImages = analysis.images.indices.filter { active(analysis.images[$0].range) }
+            let activeTables = analysis.tables.indices.filter { active(analysis.tables[$0].range) }
+            let activeTasks = analysis.listItems.filter { $0.checkboxRange != nil && active($0.range) }.map(\.id)
+            let activeRules = analysis.thematicBreaks.indices.filter { active(analysis.thematicBreaks[$0]) }
+            return "\(sourceRevision)|\(documentURL?.absoluteString ?? "")|\(revealAll)|\(pinnedTableRange?.location ?? -1):\(pinnedTableRange?.length ?? -1)|\(activeBlocks)|\(activeImages)|\(activeTables)|\(activeTasks)|\(activeRules)"
+        }
+
+        private func focusedTableToken(range: NSRange, in view: NSTextView) -> TableCellFocusToken? {
+            tableAttachment(range: range, in: view)?.focusedCellToken
+        }
+
+        private func tableAttachment(range: NSRange, in view: NSTextView) -> MarkdownTableAttachment? {
+            guard let storage = view.textStorage, let projection else { return nil }
+            let length = storage.length
+            for segment in projection.segments {
+                guard case .attachment(.table) = segment.kind, segment.sourceRange.location == range.location,
+                      segment.displayRange.location >= 0, NSMaxRange(segment.displayRange) <= length else { continue }
+                var found: MarkdownTableAttachment?
+                storage.enumerateAttribute(.attachment, in: segment.displayRange, options: []) { value, _, stop in
+                    if let attachment = value as? MarkdownTableAttachment, attachment.sourceRange.location == range.location {
+                        found = attachment
+                        stop.pointee = true
+                    }
+                }
+                if let found { return found }
+            }
+            return nil
+        }
+
+        private var sourceSelection: NSRange {
+            guard let view = textView, let projection else { return NSRange(location: 0, length: 0) }
+            return sourceRange(forDisplayRange: view.selectedRange(), projection: projection)
+        }
+
+        private func sourceRange(forDisplayRange displayRange: NSRange, projection: MarkdownProjection) -> NSRange {
+            if displayRange.length == 0 {
+                return projection.sourceRange(forDisplayRange: displayRange, affinity: .trailing)
+                    ?? NSRange(location: 0, length: 0)
+            }
+            let start = projection.sourceRange(forDisplayRange: NSRange(location: displayRange.location, length: 0), affinity: .leading)?.location
+                ?? displayRange.location
+            let end = projection.sourceRange(forDisplayRange: NSRange(location: NSMaxRange(displayRange), length: 0), affinity: .trailing).map(NSMaxRange)
+                ?? NSMaxRange(displayRange)
+            let sourceLength = (source as NSString).length
+            let boundedStart = min(max(0, start), sourceLength)
+            let boundedEnd = min(max(boundedStart, end), sourceLength)
+            return NSRange(location: boundedStart, length: boundedEnd - boundedStart)
         }
 
         func textDidChange(_ notification: Notification) {
-            guard let textView else { return }
-            text.wrappedValue = textView.string
-            restyle()
+            guard let view = textView, !isApplyingProjection else { return }
+            if isCancellingMarkedText { return }
+            if isFindReplacementBatch { return }
+            if markedSourceRange != nil { isComposing = true; return }
+            isComposing = view.hasMarkedText()
+            if !isComposing { refresh() }
         }
 
-        func restyle() {
-            guard let textView, let storage = textView.textStorage else { return }
-            let spans = MarkdownHighlighter.spans(in: storage.string)
-            storage.beginEditing()
-            EditorTheme.apply(spans, to: storage)
-            storage.endEditing()
-            textView.typingAttributes = EditorTheme.baseAttributes
+        func beginMarkedText(replacementRange: NSRange) {
+            guard markedSourceRange == nil, let projection else { return }
+            let displayRange = replacementRange.location == NSNotFound ? textView?.selectedRange() ?? NSRange(location: 0, length: 0) : replacementRange
+            markedSourceRange = sourceRange(forDisplayRange: displayRange, projection: projection)
+            isComposing = true
+        }
+
+        func commitMarkedText(_ value: String) {
+            guard let range = markedSourceRange else { return }
+            markedSourceRange = nil
+            isComposing = false
+            apply(TextEdit(range: range, replacement: value), selection: NSRange(location: range.location + value.utf16.count, length: 0))
+        }
+
+        func cancelMarkedText() {
+            let range = markedSourceRange ?? sourceSelection
+            markedSourceRange = nil
+            isComposing = false
+            isCancellingMarkedText = false
+            lastRenderKey = nil
+            refresh(preserving: NSRange(location: range.location, length: 0))
+        }
+
+        func beginCancelMarkedText() { isCancellingMarkedText = true }
+
+        func textView(_ textView: NSTextView, shouldChangeTextIn affectedCharRange: NSRange, replacementString: String?) -> Bool {
+            if isFindReplacementBatch { return true }
+            if isCancellingMarkedText { return false }
+            guard !isApplyingProjection, !isComposing, let projection else { return isComposing }
+            let sourceRange = sourceRange(forDisplayRange: affectedCharRange, projection: projection)
+            let replacement = replacementString ?? ""
+            apply(TextEdit(range: sourceRange, replacement: replacement),
+                  selection: NSRange(location: sourceRange.location + replacement.utf16.count, length: 0))
+            return false
+        }
+
+        func textView(_ textView: NSTextView, shouldChangeTextInRanges affectedRanges: [NSValue], replacementStrings: [String]?) -> Bool {
+            if isFindReplacementBatch { return true }
+            if isCancellingMarkedText { return false }
+            guard !isApplyingProjection, !isComposing, let projection else { return isComposing }
+            guard !affectedRanges.isEmpty else { return false }
+            let replacements = replacementStrings ?? []
+            var pairs: [(range: NSRange, replacement: String)] = []
+            for (index, value) in affectedRanges.enumerated() {
+                let range = sourceRange(forDisplayRange: value.rangeValue, projection: projection)
+                pairs.append((range, index < replacements.count ? replacements[index] : (replacements.count == 1 ? replacements[0] : "")))
+            }
+            // One transaction: EditTransaction applies edits in reverse order and commit() registers one undo.
+            pairs.sort { $0.range.location < $1.range.location }
+            var delta = 0
+            for pair in pairs.dropLast() { delta += pair.replacement.utf16.count - pair.range.length }
+            let last = pairs[pairs.count - 1]
+            let caret = last.range.location + delta + last.replacement.utf16.count
+            apply(EditTransaction(edits: pairs.map { TextEdit(range: $0.range, replacement: $0.replacement) },
+                                  selection: NSRange(location: caret, length: 0)))
+            return false
+        }
+
+        func textViewDidChangeSelection(_ notification: Notification) {
+            syncFindBarVisibility()
+            guard !isApplyingProjection, !isComposing, !isFindReplacementBatch else { return }
+            if pendingImageImportIsUnconfirmed { pendingImageImport = nil; pendingImageImportIsUnconfirmed = false }
+            if let pinnedTableRange, let projection,
+               !selectionIntersectsTable(sourceSelection, tableRange: pinnedTableRange, projection: projection) {
+                self.pinnedTableRange = nil
+            }
+            refresh()
+            updateCommandAvailability()
+        }
+
+        private func selectionIntersectsTable(_ selection: NSRange, tableRange: NSRange, projection: MarkdownProjection) -> Bool {
+            if selection.length > 0 { return NSIntersectionRange(selection, tableRange).length > 0 }
+            return selection.location >= tableRange.location && selection.location <= NSMaxRange(tableRange)
+        }
+
+        func replaceSource(_ range: NSRange, _ replacement: String, expectedRevision: UInt64) {
+            // Renderer callbacks carry source ranges captured from this render.
+            guard expectedRevision == sourceRevision, let projection, projection.analysis.source == source,
+                  range.location >= 0, range.length >= 0, NSMaxRange(range) <= (source as NSString).length else { return }
+            let postEditLength = (source as NSString).length - range.length + replacement.utf16.count
+            let updatedSelection: NSRange
+            if let table = projection.analysis.tables.first(where: { $0.range == range }) {
+                // Keep the edited table active and pinned so a sole-table document stays a grid.
+                let newRange = NSRange(location: table.range.location, length: replacement.utf16.count)
+                pinnedTableRange = newRange
+                let caret = min(postEditLength, NSMaxRange(newRange))
+                updatedSelection = NSRange(location: caret, length: 0)
+            } else if let item = projection.analysis.listItems.first(where: { $0.checkboxRange == range }) {
+                _ = item
+                // Keep the caret where it was, mapped through the edit; inside the marker means just after it.
+                let delta = (replacement as NSString).length - range.length
+                let previous = sourceSelection
+                let mapped: Int
+                if previous.location >= NSMaxRange(range) { mapped = previous.location + delta }
+                else if previous.location > range.location { mapped = NSMaxRange(range) + delta }
+                else { mapped = previous.location }
+                updatedSelection = NSRange(location: min(max(0, mapped), postEditLength), length: 0)
+            } else {
+                updatedSelection = NSRange(location: range.location + replacement.utf16.count, length: 0)
+            }
+            apply(TextEdit(range: range, replacement: replacement), selection: updatedSelection)
+        }
+
+        func handleInsert(_ value: String, replacementRange: NSRange) -> Bool {
+            guard !isComposing, let projection else { return false }
+            let selection = replacementRange.location == NSNotFound ? sourceSelection : sourceRange(forDisplayRange: replacementRange, projection: projection)
+            if let transaction = MarkdownEditing.typedText(value, source: source, selection: selection),
+               !transaction.edits.isEmpty {
+                apply(transaction)
+                return true
+            } else if let transaction = MarkdownEditing.typedText(value, source: source, selection: selection), transaction.edits.isEmpty {
+                apply(transaction)
+                return true
+            }
+            apply(TextEdit(range: selection, replacement: value), selection: NSRange(location: selection.location + value.utf16.count, length: 0))
+            return true
+        }
+
+        func handleCommand(_ command: Selector) -> Bool {
+            // Let AppKit's text input client finish or cancel marked composition first.
+            if isComposing || textView?.hasMarkedText() == true { return false }
+            let selection = sourceSelection
+            if command == #selector(NSResponder.insertNewline(_:)) {
+                if let transaction = MarkdownEditing.command(.newline, source: source, selection: selection) { apply(transaction) }
+                else { apply(TextEdit(range: selection, replacement: "\n"), selection: NSRange(location: selection.location + 1, length: 0)) }
+                return true
+            }
+            if (command == #selector(NSResponder.deleteBackward(_:)) || command == #selector(NSResponder.deleteForward(_:))),
+               let range = adjacentAttachmentSource(backward: command == #selector(NSResponder.deleteBackward(_:))) {
+                apply(TextEdit(range: range, replacement: ""), selection: NSRange(location: range.location, length: 0))
+                return true
+            }
+            if command == #selector(NSResponder.deleteBackward(_:)) {
+                if let transaction = MarkdownEditing.deleteBackward(source: source, selection: selection) { apply(transaction) }
+                else if selection.length > 0 { apply(TextEdit(range: selection, replacement: ""), selection: NSRange(location: selection.location, length: 0)) }
+                else if selection.location > 0 {
+                    let deletion = (source as NSString).rangeOfComposedCharacterSequences(for: NSRange(location: selection.location - 1, length: 1))
+                    apply(TextEdit(range: deletion, replacement: ""), selection: NSRange(location: deletion.location, length: 0))
+                }
+                return true
+            }
+            if command == #selector(NSResponder.insertTab(_:)) || command == #selector(NSResponder.insertBacktab(_:)) {
+                let analysis = analysisCache?.revision == sourceRevision ? analysisCache!.analysis : MarkdownAnalysis(source: source)
+                let inList = analysis.listItems.contains { item in
+                    selection.length == 0
+                        ? selection.location >= item.range.location && selection.location <= NSMaxRange(item.range)
+                        : NSIntersectionRange(selection, item.range).length > 0
+                }
+                if let transaction = MarkdownEditing.command(command == #selector(NSResponder.insertTab(_:)) ? .indent : .outdent, source: source, selection: selection) {
+                    apply(transaction)
+                    return true
+                }
+                if inList { return true }
+                if command == #selector(NSResponder.insertTab(_:)), selection.length == 0 {
+                    apply(TextEdit(range: selection, replacement: "\t"), selection: NSRange(location: selection.location + 1, length: 0))
+                    return true
+                }
+                return false
+            }
+            return false
+        }
+
+        /// Whole source range of a rendered image/table/rule directly before or after an empty caret.
+        private func adjacentAttachmentSource(backward: Bool) -> NSRange? {
+            guard let view = textView, let projection else { return nil }
+            let display = view.selectedRange()
+            guard display.length == 0 else { return nil }
+            for segment in projection.segments {
+                guard case .attachment(let kind) = segment.kind else { continue }
+                switch kind {
+                case .image, .table, .thematicBreak: break
+                case .task: continue
+                }
+                let edge = backward ? NSMaxRange(segment.displayRange) : segment.displayRange.location
+                if edge == display.location, segment.displayRange.length > 0 {
+                    let length = (source as NSString).length
+                    guard NSMaxRange(segment.sourceRange) <= length else { return nil }
+                    return segment.sourceRange
+                }
+            }
+            return nil
+        }
+
+        func perform(_ command: MarkdownCommand) {
+            guard let transaction = MarkdownEditing.command(command, source: source, selection: sourceSelection) else { return }
+            apply(transaction)
+        }
+
+        func showFind() { textView?.findUsingFindBar(nil) }
+
+        func importImage(_ data: Data, ext: String, at selection: NSRange) {
+            guard textView != nil else { return }
+            guard let projection else { return }
+            let sourceRange = sourceRange(forDisplayRange: selection, projection: projection)
+            guard let documentURL else {
+                let alert = NSAlert(); alert.messageText = "Save this document before adding an image."; alert.addButton(withTitle: "Save…"); alert.addButton(withTitle: "Cancel")
+                if alert.runModal() == .alertFirstButtonReturn {
+                    if let document = textView?.window.flatMap({ NSDocumentController.shared.document(for: $0) }) {
+                        // Armed only once the save actually succeeds (see document(_:didSave:contextInfo:)).
+                        pendingSaveImport = (data, ext, sourceRange)
+                        document.save(withDelegate: self, didSave: #selector(document(_:didSave:contextInfo:)), contextInfo: nil)
+                    } else {
+                        pendingImageImport = (data, ext, sourceRange, Date())
+                        pendingImageImportIsUnconfirmed = true
+                        NSApp.sendAction(#selector(NSDocument.save(_:)), to: nil, from: nil)
+                    }
+                }
+                return
+            }
+            do {
+                let asset = try MarkdownAssetStore().importImage(data: data, fileExtension: ext, documentURL: documentURL)
+                presentation.invalidateAssets()
+                apply(TextEdit(range: sourceRange, replacement: asset.markdown), selection: NSRange(location: sourceRange.location + asset.markdown.utf16.count, length: 0))
+            } catch {
+                let alert = NSAlert(); alert.messageText = "Could not add this image."; alert.informativeText = "The document was left unchanged."; alert.runModal()
+            }
+        }
+
+        @objc func document(_ document: NSDocument, didSave: Bool, contextInfo: UnsafeMutableRawPointer?) {
+            guard let saved = pendingSaveImport else { return }
+            pendingSaveImport = nil
+            guard didSave, document.fileURL != nil else { return }
+            pendingImageImport = (saved.data, saved.ext, saved.range, Date())
+            pendingImageImportIsUnconfirmed = false
+            scheduleCompletePendingImageImport()
+        }
+
+        /// Runs on the next main turn so the import never writes state during a SwiftUI view update.
+        private func scheduleCompletePendingImageImport() {
+            guard pendingImageImport != nil else { return }
+            DispatchQueue.main.async { [weak self] in
+                MainActor.assumeIsolated { self?.completePendingImageImport() }
+            }
+        }
+
+        func completePendingImageImport() {
+            guard let pending = pendingImageImport else { return }
+            guard documentURL != nil else { return }
+            pendingImageImport = nil
+            pendingImageImportIsUnconfirmed = false
+            guard Date().timeIntervalSince(pending.date) < Self.pendingImportLifetime,
+                  NSMaxRange(pending.range) <= (source as NSString).length,
+                  let projection, let view = textView else { return }
+            // importImage maps display ranges; convert the saved source range back.
+            let display = projection.displayRange(forSourceRange: pending.range) ?? view.selectedRange()
+            importImage(pending.data, ext: pending.ext, at: display)
+        }
+
+        private func apply(_ transaction: EditTransaction) {
+            pendingImageImport = nil
+            pendingImageImportIsUnconfirmed = false
+            pendingSaveImport = nil
+            guard let result = transaction.apply(to: source) else { return }
+            if result.source == source {
+                refresh(preserving: result.selection)
+                return
+            }
+            commit(result.source, selection: result.selection)
+        }
+
+        private func apply(_ edit: TextEdit, selection: NSRange) {
+            apply(EditTransaction(edits: [edit], selection: selection))
+        }
+
+        private func commit(_ newSource: String, selection: NSRange, previousSelection: NSRange? = nil) {
+            guard newSource != source, let manager = textView?.undoManager else { return }
+            let oldSource = source, oldSelection = previousSelection ?? sourceSelection
+            manager.registerUndo(withTarget: self) { target in target.restore(oldSource, selection: oldSelection) }
+            manager.setActionName("Edit Markdown")
+            source = newSource
+            sourceRevision &+= 1
+            text.wrappedValue = newSource
+            refresh(preserving: selection)
+        }
+
+        private func restore(_ value: String, selection: NSRange) {
+            let previous = source, previousSelection = sourceSelection
+            textView?.undoManager?.registerUndo(withTarget: self) { target in target.restore(previous, selection: previousSelection) }
+            source = value; sourceRevision &+= 1; text.wrappedValue = value
+            refresh(preserving: selection)
+        }
+
+        func setFindVisible(_ visible: Bool) {
+            guard revealAll != visible else { return }
+            if isFindReplacementBatch { revealAll = visible; return }
+            let currentSelection = sourceSelection
+            revealAll = visible
+            refresh(preserving: currentSelection)
+        }
+
+        func beginFindReplacement() {
+            guard !isFindReplacementBatch else { return }
+            if !revealAll { setFindVisible(true) }
+            isFindReplacementBatch = true
+            findBatchSource = source
+            findBatchSelection = sourceSelection
+            findBatchAllowsUndo = textView?.allowsUndo ?? true
+            textView?.allowsUndo = false
+        }
+
+        func endFindReplacement() {
+            guard isFindReplacementBatch else { return }
+            isFindReplacementBatch = false
+            let oldSource = findBatchSource ?? source
+            let oldSelection = findBatchSelection ?? NSRange(location: 0, length: 0)
+            findBatchSource = nil
+            findBatchSelection = nil
+            guard let view = textView else { return }
+            view.allowsUndo = findBatchAllowsUndo
+            let replacement = view.string
+            let selection = view.selectedRange()
+            if replacement != oldSource {
+                commit(replacement, selection: selection, previousSelection: oldSelection)
+            } else {
+                refresh(preserving: selection)
+            }
+        }
+
+        func copySelection() -> String {
+            guard projection != nil else { return "" }
+            let range = sourceSelection
+            guard NSMaxRange(range) <= (source as NSString).length else { return "" }
+            return (source as NSString).substring(with: range)
         }
     }
 }

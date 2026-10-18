@@ -16,6 +16,7 @@ let package = Package(
             name: "TulisCore",
             dependencies: [.product(name: "Markdown", package: "swift-markdown")]
         ),
+        .testTarget(name: "TulisTests", dependencies: ["Tulis", "TulisCore"]),
         .testTarget(name: "TulisCoreTests", dependencies: ["TulisCore"]),
     ]
 )

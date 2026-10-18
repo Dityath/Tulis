@@ -1,0 +1,349 @@
+import AppKit
+import ImageIO
+import TulisCore
+
+/// Builds the native attributed display from canonical Markdown source.
+@MainActor
+final class EditorPresentation {
+    private let assetStore = MarkdownAssetStore()
+    private var tableSessions: [Int: MarkdownTableSession] = [:]
+    private struct AssetKey: Hashable {
+        let path: String
+        let byteCount: Int
+        let modified: TimeInterval
+
+    }
+    private struct CodeTokenKey: Hashable {
+        let code: String
+        let language: String?
+    }
+    private enum ImageState: Equatable { case loading, ready, failed }
+    private var imageStates: [AssetKey: ImageState] = [:]
+    private var codeTokenCache: [CodeTokenKey: [CodeToken]] = [:]
+    private var tableModelCache: [String: MarkdownTable] = [:]
+    private var pendingAssetRefresh: (() -> Void)?
+    /// Decoded thumbnails stay strongly held while the current analysis references
+    /// them, so an in-use image can never be evicted and re-requested.
+    private var decodedImageStore: [AssetKey: NSImage] = [:]
+    private var referencedAssetKeys: Set<AssetKey> = []
+    private var refreshScheduled = false
+    private var usedCodeTokenKeys: Set<CodeTokenKey> = []
+    /// Number of completed decodes per file path (test hook).
+    private(set) var decodeCounts: [String: Int] = [:]
+
+    private struct CachedStat { let key: AssetKey?; let checked: Date }
+    private var statCache: [URL: CachedStat] = [:]
+    private var statCacheDocumentURL: URL?
+    private static let statTTL: TimeInterval = 1
+    nonisolated private static let maxImageBytes = 50 * 1024 * 1024
+    nonisolated private static let maxThumbnailPixels = 1400
+    private static let thematicBreakImage = NSImage(size: NSSize(width: 680, height: 1), flipped: false) { rect in
+        NSColor.separatorColor.setFill()
+        rect.fill()
+        return true
+    }
+
+    /// Drops cached file stats so the next render re-reads size/mtime for every image.
+    func invalidateAssets() { statCache.removeAll() }
+
+    init() {}
+
+    func render(
+        analysis: MarkdownAnalysis,
+        selection: NSRange,
+        documentURL: URL?,
+        revealAll: Bool,
+        forcedRenderedTableRanges: [NSRange] = [],
+        onAssetsReady: @escaping () -> Void = {},
+        onReplaceSource: @escaping (NSRange, String) -> Void
+    ) -> (projection: MarkdownProjection, text: NSAttributedString) {
+        pendingAssetRefresh = onAssetsReady
+        if statCacheDocumentURL != documentURL {
+            statCacheDocumentURL = documentURL
+            statCache.removeAll()
+        }
+        usedCodeTokenKeys.removeAll()
+        var usedAssetKeys: Set<AssetKey> = []
+        var imageRanges: [NSRange] = []
+        var imageURLs: [Int: URL] = [:]
+        var decodedImages: [Int: NSImage] = [:]
+        for (index, image) in analysis.images.enumerated() {
+            guard let url = assetStore.resolveImagePath(image.destination, documentURL: documentURL),
+                  let key = resolvedAssetKey(url) else { continue }
+            usedAssetKeys.insert(key)
+            if let decoded = decodedImageStore[key] {
+                imageRanges.append(image.range)
+                imageURLs[index] = url
+                decodedImages[index] = decoded
+                continue
+            }
+            if imageStates[key] == nil { startImageLoad(url: url, key: key) }
+        }
+        referencedAssetKeys = usedAssetKeys
+        decodedImageStore = decodedImageStore.filter { usedAssetKeys.contains($0.key) }
+        imageStates = imageStates.filter { usedAssetKeys.contains($0.key) }
+
+        var usedTableSources: Set<String> = []
+        let validTables: [(NSRange, MarkdownTable)?] = analysis.tables.map { info -> (NSRange, MarkdownTable)? in
+            let source = analysis.source as NSString
+            guard info.range.location >= 0, NSMaxRange(info.range) <= source.length else { return nil }
+            let raw = source.substring(with: info.range)
+            guard let table = cachedTable(source: raw) else { return nil }
+            usedTableSources.insert(raw)
+            return (info.range, table)
+        }
+        // Sessions are keyed by table ordinal so typing above a table (which shifts
+        // its location) keeps the same session and live grid view.
+        var tableSessionsByID: [Int: MarkdownTableSession] = [:]
+        for (tableID, value) in validTables.enumerated() {
+            guard let (range, table) = value else { continue }
+            let session: MarkdownTableSession
+            if let existing = tableSessions[tableID] {
+                existing.update(table: table, sourceRange: range, onReplaceSource: onReplaceSource)
+                session = existing
+            } else {
+                session = MarkdownTableSession(table: table, sourceRange: range, onReplaceSource: onReplaceSource)
+            }
+            tableSessionsByID[tableID] = session
+        }
+        tableSessions = tableSessionsByID
+        tableModelCache = tableModelCache.filter { usedTableSources.contains($0.key) }
+        let projection = MarkdownProjection(
+            analysis: analysis,
+            selection: selection,
+            revealAll: revealAll,
+            renderedImageRanges: imageRanges,
+            renderedTableRanges: validTables.compactMap { $0?.0 },
+            forcedRenderedTableRanges: forcedRenderedTableRanges
+        )
+
+        let result = NSMutableAttributedString(string: projection.string, attributes: EditorTheme.baseAttributes)
+        for span in analysis.spans where span.kind != .syntaxMarker {
+            guard let range = projection.displayRange(forSourceRange: span.range), range.length > 0,
+                  NSMaxRange(range) <= result.length else { continue }
+            apply(span.kind, range: range, to: result)
+        }
+        // Only visible marker glyphs are dimmed; a hidden marker maps to a zero-length boundary.
+        for span in analysis.spans where span.kind == .syntaxMarker {
+            guard let range = projection.displayRange(forSourceRange: span.range), range.length > 0,
+                  NSMaxRange(range) <= result.length else { continue }
+            result.addAttribute(.foregroundColor, value: NSColor.tertiaryLabelColor, range: range)
+        }
+        let sourceText = analysis.source as NSString
+        for item in analysis.listItems {
+            let itemLine = sourceText.lineRange(for: NSRange(location: item.markerRange.location, length: 0))
+            guard let range = projection.displayRange(forSourceRange: itemLine), range.length > 0,
+                  NSMaxRange(range) <= result.length else { continue }
+            let paragraph = (EditorTheme.bodyParagraph.mutableCopy() as? NSMutableParagraphStyle) ?? NSMutableParagraphStyle()
+            let indentation = CGFloat(item.depth) * 20
+            // The projection already inserts a small depth prefix on the marker line;
+            // use the paragraph indent for wrapped lines to keep both aligned.
+            paragraph.firstLineHeadIndent = 0
+            paragraph.headIndent = indentation + 18
+            result.addAttribute(.paragraphStyle, value: paragraph, range: range)
+        }
+
+        applyCodeTokens(analysis: analysis, projection: projection, to: result)
+        applyAttachments(
+            analysis: analysis,
+            projection: projection,
+            validTables: validTables,
+            tableSessionsByID: tableSessionsByID,
+            imageURLs: imageURLs,
+            decodedImages: decodedImages,
+            onReplaceSource: onReplaceSource,
+            to: result
+        )
+        return (projection, result)
+    }
+
+    private func apply(_ kind: MarkdownSpan.Kind, range: NSRange, to text: NSMutableAttributedString) {
+        switch kind {
+        case .heading(let level):
+            let size = EditorTheme.headingSizes[level] ?? EditorTheme.bodyFont.pointSize
+            text.addAttribute(.font, value: NSFont.systemFont(ofSize: size, weight: .bold), range: range)
+        case .strong:
+            transformFont(in: text, range: range) { NSFontManager.shared.convert($0, toHaveTrait: .boldFontMask) }
+        case .emphasis:
+            transformFont(in: text, range: range) { NSFontManager.shared.convert($0, toHaveTrait: .italicFontMask) }
+        case .strikethrough:
+            text.addAttribute(.strikethroughStyle, value: NSUnderlineStyle.single.rawValue, range: range)
+        case .inlineCode:
+            text.addAttributes([.font: NSFont.monospacedSystemFont(ofSize: EditorTheme.codeFontSize, weight: .regular), .backgroundColor: NSColor.quaternarySystemFill], range: range)
+        case .codeBlock:
+            text.addAttributes([.font: NSFont.monospacedSystemFont(ofSize: EditorTheme.codeFontSize, weight: .regular), .backgroundColor: NSColor.quaternarySystemFill], range: range)
+        case .link:
+            text.addAttribute(.foregroundColor, value: NSColor.linkColor, range: range)
+        case .blockQuote:
+            text.addAttributes([.foregroundColor: NSColor.secondaryLabelColor, .paragraphStyle: EditorTheme.quoteParagraph], range: range)
+        case .syntaxMarker: break
+        }
+    }
+
+    private func applyCodeTokens(analysis: MarkdownAnalysis, projection: MarkdownProjection, to text: NSMutableAttributedString) {
+        let source = analysis.source as NSString
+        for code in analysis.codeBlocks {
+            guard code.contentRange.location >= 0, NSMaxRange(code.contentRange) <= source.length else { continue }
+            let codeString = source.substring(with: code.contentRange)
+            for token in cachedCodeTokens(code: codeString, language: code.language) {
+                let sourceRange = NSRange(location: code.contentRange.location + token.range.location, length: token.range.length)
+                guard let range = projection.displayRange(forSourceRange: sourceRange), range.length > 0,
+                      NSMaxRange(range) <= text.length else { continue }
+                text.addAttribute(.foregroundColor, value: tokenColor(token.kind), range: range)
+            }
+        }
+        codeTokenCache = codeTokenCache.filter { usedCodeTokenKeys.contains($0.key) }
+    }
+
+    private func cachedTable(source: String) -> MarkdownTable? {
+        if let table = tableModelCache[source] { return table }
+        guard let table = MarkdownTable(source: source) else { return nil }
+        tableModelCache[source] = table
+        return table
+    }
+
+    private func cachedCodeTokens(code: String, language: String?) -> [CodeToken] {
+        let key = CodeTokenKey(code: code, language: language)
+        usedCodeTokenKeys.insert(key)
+        if let tokens = codeTokenCache[key] { return tokens }
+        let tokens = CodeSyntaxHighlighter.tokens(in: code, language: language)
+        codeTokenCache[key] = tokens
+        return tokens
+    }
+
+    private func applyAttachments(analysis: MarkdownAnalysis, projection: MarkdownProjection, validTables: [(NSRange, MarkdownTable)?], tableSessionsByID: [Int: MarkdownTableSession], imageURLs: [Int: URL], decodedImages: [Int: NSImage], onReplaceSource: @escaping (NSRange, String) -> Void, to text: NSMutableAttributedString) {
+        for segment in projection.segments {
+            guard case .attachment(let attachment) = segment.kind, segment.displayRange.length == 1,
+                  NSMaxRange(segment.displayRange) <= text.length else { continue }
+            let native: NSTextAttachment?
+            switch attachment {
+            case .task(let itemID, let checked):
+                guard analysis.listItems.indices.contains(itemID), let sourceRange = analysis.listItems[itemID].checkboxRange else { continue }
+                native = MarkdownTaskAttachment(checked: checked) {
+                    onReplaceSource(sourceRange, checked ? "[ ]" : "[x]")
+                }
+            case .image(let imageID):
+                guard imageURLs[imageID] != nil, let image = decodedImages[imageID] else { continue }
+                let attachment = MarkdownImageAttachment(image: image)
+                native = attachment
+            case .table(let tableID):
+                guard validTables.indices.contains(tableID), validTables[tableID] != nil,
+                      let session = tableSessionsByID[tableID] else { continue }
+                native = MarkdownTableAttachment(session: session)
+            case .thematicBreak:
+                let rule = NSTextAttachment()
+                rule.image = Self.thematicBreakImage
+                rule.bounds = CGRect(x: 0, y: -2, width: 680, height: 1)
+                native = rule
+            }
+            if let native {
+                text.addAttribute(.attachment, value: native, range: segment.displayRange)
+                text.addAttribute(.font, value: EditorTheme.bodyFont, range: segment.displayRange)
+            }
+        }
+    }
+
+    private func transformFont(in text: NSMutableAttributedString, range: NSRange, _ transform: (NSFont) -> NSFont) {
+        text.enumerateAttribute(.font, in: range) { value, subrange, _ in
+            let current = value as? NSFont ?? EditorTheme.bodyFont
+            text.addAttribute(.font, value: transform(current).withSize(current.pointSize), range: subrange)
+        }
+    }
+
+    private func tokenColor(_ kind: CodeToken.Kind) -> NSColor {
+        switch kind {
+        case .keyword: return .systemPurple
+        case .string: return .systemRed
+        case .comment: return .secondaryLabelColor
+        case .number: return .systemOrange
+        case .type: return .systemTeal
+        case .function: return .systemBlue
+        case .property: return .systemIndigo
+        case .operator: return .secondaryLabelColor
+        }
+    }
+
+    private func resolvedAssetKey(_ url: URL) -> AssetKey? {
+        let now = Date()
+        if let cached = statCache[url], now.timeIntervalSince(cached.checked) < Self.statTTL { return cached.key }
+        let key = Self.assetKey(url)
+        statCache[url] = CachedStat(key: key, checked: now)
+        return key
+    }
+
+    nonisolated private static func assetKey(_ url: URL) -> AssetKey? {
+        guard url.isFileURL else { return nil }
+        let resolved = url.resolvingSymlinksInPath()
+        guard let values = try? resolved.resourceValues(forKeys: [.isRegularFileKey, .fileSizeKey, .contentModificationDateKey]),
+              values.isRegularFile == true,
+              let size = values.fileSize, size <= maxImageBytes,
+              let modified = values.contentModificationDate else { return nil }
+        return AssetKey(path: url.standardizedFileURL.path, byteCount: size, modified: modified.timeIntervalSince1970)
+    }
+
+    private func startImageLoad(url: URL, key: AssetKey) {
+        imageStates[key] = .loading
+        DispatchQueue.global(qos: .utility).async { [weak self] in
+            let image = Self.decodeImage(url: url)
+            Task { @MainActor [weak self] in
+                guard let self else { return }
+                guard self.referencedAssetKeys.contains(key) else {
+                    self.imageStates.removeValue(forKey: key)
+                    return
+                }
+                guard let image else {
+                    self.imageStates[key] = .failed
+                    return
+                }
+                self.decodeCounts[key.path, default: 0] += 1
+                self.decodedImageStore[key] = NSImage(cgImage: image.value, size: NSSize(width: image.value.width, height: image.value.height))
+                self.imageStates[key] = .ready
+                self.scheduleAssetRefresh()
+            }
+        }
+    }
+
+    /// One refresh follows a batch of completions.
+    private func scheduleAssetRefresh() {
+        guard !refreshScheduled else { return }
+        refreshScheduled = true
+        DispatchQueue.main.async { [weak self] in
+            MainActor.assumeIsolated {
+                guard let self else { return }
+                self.refreshScheduled = false
+                self.pendingAssetRefresh?()
+            }
+        }
+    }
+
+    nonisolated private static func decodeImage(url: URL) -> DecodedImage? {
+        let options = [kCGImageSourceCreateThumbnailFromImageAlways: true, kCGImageSourceThumbnailMaxPixelSize: maxThumbnailPixels, kCGImageSourceCreateThumbnailWithTransform: true] as CFDictionary
+        guard let source = CGImageSourceCreateWithURL(url as CFURL, nil),
+              let image = CGImageSourceCreateThumbnailAtIndex(source, 0, options) else { return nil }
+        return DecodedImage(value: image)
+    }
+}
+
+private struct DecodedImage: @unchecked Sendable { let value: CGImage }
+
+@MainActor
+private final class MarkdownImageAttachment: NSTextAttachment {
+    nonisolated let imageSize: NSSize
+    init(image: NSImage) {
+        imageSize = image.size
+        super.init(data: nil, ofType: nil)
+        self.image = image
+        bounds = boundsForWidth(680)
+    }
+    required init?(coder: NSCoder) { nil }
+
+    override func attachmentBounds(for attributes: [NSAttributedString.Key: Any], location: NSTextLocation, textContainer: NSTextContainer?, proposedLineFragment: CGRect, position: CGPoint) -> CGRect {
+        let available = [textContainer?.size.width ?? 0, proposedLineFragment.width].first(where: { $0.isFinite && $0 > 120 }) ?? 680
+        return boundsForWidth(available)
+    }
+
+    private nonisolated func boundsForWidth(_ width: CGFloat) -> CGRect {
+        let scale = min(1, width / max(1, imageSize.width))
+        return CGRect(x: 0, y: 0, width: imageSize.width * scale, height: imageSize.height * scale)
+    }
+}
