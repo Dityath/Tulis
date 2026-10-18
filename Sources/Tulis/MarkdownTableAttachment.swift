@@ -31,6 +31,15 @@ final class MarkdownTableAttachment: NSTextAttachment {
 
     func restoreFocus(_ token: TableCellFocusToken?) { session.gridView?.restoreFocus(token) }
 
+    /// Each view provider gets its own container around the session's shared grid.
+    /// TextKit 2 may tear down a replaced provider's view after the new provider has
+    /// loaded; removing the old container then leaves the reparented grid in place.
+    func makeHostView() -> NSView {
+        let host = TableHostView(frame: CGRect(x: 0, y: 0, width: bounds.width, height: preferredHeight))
+        host.addSubview(session.gridView ?? MarkdownTableGridView(session: session))
+        return host
+    }
+
     func replace(with updated: MarkdownTable) {
         session.commit(updated)
     }
@@ -98,8 +107,20 @@ private final class MarkdownTableAttachmentProvider: NSTextAttachmentViewProvide
             guard let provider = box.value,
                   let attachment = provider.textAttachment as? MarkdownTableAttachment else { return }
             provider.tracksTextAttachmentViewBounds = true
-            provider.view = attachment.session.gridView ?? MarkdownTableGridView(session: attachment.session)
+            provider.view = attachment.makeHostView()
         }
+    }
+}
+
+/// Keeps the hosted grid filling the provider's bounds.
+private final class TableHostView: NSView {
+    override func didAddSubview(_ subview: NSView) {
+        super.didAddSubview(subview)
+        subview.frame = bounds
+    }
+
+    override func resizeSubviews(withOldSize oldSize: NSSize) {
+        for subview in subviews { subview.frame = bounds }
     }
 }
 

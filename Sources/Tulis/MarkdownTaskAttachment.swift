@@ -3,7 +3,8 @@
 @MainActor
 final class MarkdownTaskAttachment: NSTextAttachment {
     let checked: Bool
-    let onToggle: () -> Void
+    /// Rebound on every render so a reused attachment toggles the current source range.
+    var onToggle: () -> Void
 
     init(checked: Bool, onToggle: @escaping () -> Void) {
         self.checked = checked

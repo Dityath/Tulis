@@ -7,6 +7,13 @@ import TulisCore
 final class EditorPresentation {
     private let assetStore = MarkdownAssetStore()
     private var tableSessions: [Int: MarkdownTableSession] = [:]
+    /// Attachments from the previous render, keyed by ordinal. Reusing an unchanged
+    /// instance keeps its attribute run equal, so incremental storage updates leave
+    /// its layout fragment and hosted view alone.
+    private var taskAttachments: [Int: MarkdownTaskAttachment] = [:]
+    private var tableAttachments: [Int: MarkdownTableAttachment] = [:]
+    private var imageAttachments: [Int: MarkdownImageAttachment] = [:]
+    private var ruleAttachments: [Int: NSTextAttachment] = [:]
     private struct AssetKey: Hashable {
         let path: String
         let byteCount: Int
@@ -212,6 +219,10 @@ final class EditorPresentation {
     }
 
     private func applyAttachments(analysis: MarkdownAnalysis, projection: MarkdownProjection, validTables: [(NSRange, MarkdownTable)?], tableSessionsByID: [Int: MarkdownTableSession], imageURLs: [Int: URL], decodedImages: [Int: NSImage], onReplaceSource: @escaping (NSRange, String) -> Void, to text: NSMutableAttributedString) {
+        var tasks: [Int: MarkdownTaskAttachment] = [:]
+        var tables: [Int: MarkdownTableAttachment] = [:]
+        var images: [Int: MarkdownImageAttachment] = [:]
+        var rules: [Int: NSTextAttachment] = [:]
         for segment in projection.segments {
             guard case .attachment(let attachment) = segment.kind, segment.displayRange.length == 1,
                   NSMaxRange(segment.displayRange) <= text.length else { continue }
@@ -219,21 +230,44 @@ final class EditorPresentation {
             switch attachment {
             case .task(let itemID, let checked):
                 guard analysis.listItems.indices.contains(itemID), let sourceRange = analysis.listItems[itemID].checkboxRange else { continue }
-                native = MarkdownTaskAttachment(checked: checked) {
-                    onReplaceSource(sourceRange, checked ? "[ ]" : "[x]")
+                let toggle = { onReplaceSource(sourceRange, checked ? "[ ]" : "[x]") }
+                let ordinal = tasks.count
+                let task: MarkdownTaskAttachment
+                if let existing = taskAttachments[ordinal], existing.checked == checked {
+                    existing.onToggle = toggle
+                    task = existing
+                } else {
+                    task = MarkdownTaskAttachment(checked: checked, onToggle: toggle)
                 }
+                tasks[ordinal] = task
+                native = task
             case .image(let imageID):
                 guard imageURLs[imageID] != nil, let image = decodedImages[imageID] else { continue }
-                let attachment = MarkdownImageAttachment(image: image)
+                let ordinal = images.count
+                let attachment = imageAttachments[ordinal].flatMap { $0.image === image ? $0 : nil } ?? MarkdownImageAttachment(image: image)
+                images[ordinal] = attachment
                 native = attachment
             case .table(let tableID):
                 guard validTables.indices.contains(tableID), validTables[tableID] != nil,
                       let session = tableSessionsByID[tableID] else { continue }
-                native = MarkdownTableAttachment(session: session)
+                let table: MarkdownTableAttachment
+                if let existing = tableAttachments[tableID], existing.session === session,
+                   existing.preferredHeight == MarkdownTableAttachment.height(for: session.table) {
+                    table = existing
+                } else {
+                    table = MarkdownTableAttachment(session: session)
+                }
+                tables[tableID] = table
+                native = table
             case .thematicBreak:
-                let rule = NSTextAttachment()
-                rule.image = Self.thematicBreakImage
-                rule.bounds = CGRect(x: 0, y: -2, width: 680, height: 1)
+                let ordinal = rules.count
+                let rule = ruleAttachments[ordinal] ?? {
+                    let rule = NSTextAttachment()
+                    rule.image = Self.thematicBreakImage
+                    rule.bounds = CGRect(x: 0, y: -2, width: 680, height: 1)
+                    return rule
+                }()
+                rules[ordinal] = rule
                 native = rule
             }
             if let native {
@@ -241,6 +275,10 @@ final class EditorPresentation {
                 text.addAttribute(.font, value: EditorTheme.bodyFont, range: segment.displayRange)
             }
         }
+        taskAttachments = tasks
+        tableAttachments = tables
+        imageAttachments = images
+        ruleAttachments = rules
     }
 
     private func transformFont(in text: NSMutableAttributedString, range: NSRange, _ transform: (NSFont) -> NSFont) {

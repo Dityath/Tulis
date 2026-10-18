@@ -195,7 +195,7 @@ struct MarkdownEditor: NSViewRepresentable {
             projection = rendered.projection
             lastRenderKey = renderKey
             isApplyingProjection = true
-            view.textStorage?.setAttributedString(rendered.text)
+            view.textStorage?.applyIncrementally(rendered.text)
             setDisplaySelection(currentSelection, in: rendered.projection, view: view)
             if let pinnedTableRange, let attachment = tableAttachment(range: pinnedTableRange, in: view) {
                 attachment.restoreFocus(tableFocus)
