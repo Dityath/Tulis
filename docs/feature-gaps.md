@@ -78,9 +78,9 @@ dan [fixture](fixtures/priority-1.md).
 
 ## Teknis / non-fitur
 
-- [ ] **Styling incremental** — dokumen masih di-parse ulang setiap ketikan; dampak performa pada dokumen besar belum diukur
+- [ ] **Styling incremental** — dokumen masih di-parse ulang setiap ketikan. Sudah terukur: median **206 ms per karakter** pada fixture 1.200 paragraf, sementara perpindahan caret hanya 0,5 ms — lihat [baseline performa dokumen besar](perf-baseline.md).
 - [ ] Aktifkan **spell check** secara eksplisit
-- [ ] **Profil performa dokumen besar** — buat fixture berisi 1.000+ paragraf, banyak fenced/inline code spans, beberapa tabel dan gambar; ketik di tengah dokumen dan gerakkan caret berulang kali. Catat latensi ketik dan perpindahan caret, CPU, serta memori, lalu simpan konfigurasi/hasil sebagai baseline yang bisa diulang. Tes saat ini memakai fixture ringkas dan belum menetapkan baseline performa; ini tugas pengukuran, bukan laporan bug produksi.
+- [x] **Profil performa dokumen besar** — selesai. Fixture deterministik 1.200 paragraf (3 tabel, 3 gambar, 6 fenced block), diukur lewat `scripts/perf.sh`; konfigurasi, lingkungan, hasil dua run, dan batas pengukurannya dicatat di [perf-baseline.md](perf-baseline.md), dengan penjaga regresi longgar di `LargeDocumentPerformanceTests`.
 - [ ] **Validasi GUI terpaket: klik checkbox dan lifecycle tabel** — buka app hasil build dengan fixture Prioritas 1; kirim klik mouse nyata ke checkbox task dalam kedua keadaan (`[ ]` dan `[x]`), pastikan toggle dan satu langkah Undo. Gerakkan caret masuk/keluar tabel dan amati grid atau fallback secara visual. Tes otomatis saat ini menguji hit-test `EditorTextView.mouseDown` dan callback delegate in-process, bukan klik OS/window-server; `cacheDisplay` offscreen juga tidak membuktikan piksel subview provider tertangkap. Gunakan observasi hierarki view dan visual pada app hidup. Langkah manual terkait: [checklist Prioritas 1, langkah 3 dan 10](priority-1-verification.md). Ini validasi yang masih terbuka, bukan bug produksi yang sudah diketahui.
 
 ---
