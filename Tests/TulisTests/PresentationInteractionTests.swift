@@ -39,7 +39,7 @@ struct PresentationInteractionTests {
         window.contentView = content
         view.frame = NSRect(x: 0, y: 0, width: width, height: 680)
         content.addSubview(view)
-        TestWindowRetainer.retain(window)
+        TestWindowRetainer.retain(view)
         coordinator.refresh(preserving: NSRange(location: (source as NSString).length, length: 0))
         window.displayIfNeeded()
         view.layoutSubtreeIfNeeded()

@@ -80,7 +80,8 @@ dan [fixture](fixtures/priority-1.md).
 
 - [ ] **Styling incremental** — dokumen masih di-parse ulang setiap ketikan; dampak performa pada dokumen besar belum diukur
 - [ ] Aktifkan **spell check** secara eksplisit
-- [ ] Pengujian interaksi editor native dan pemeriksaan manual GUI — masih tertunda
+- [ ] **Profil performa dokumen besar** — buat fixture berisi 1.000+ paragraf, banyak fenced/inline code spans, beberapa tabel dan gambar; ketik di tengah dokumen dan gerakkan caret berulang kali. Catat latensi ketik dan perpindahan caret, CPU, serta memori, lalu simpan konfigurasi/hasil sebagai baseline yang bisa diulang. Tes saat ini memakai fixture ringkas dan belum menetapkan baseline performa; ini tugas pengukuran, bukan laporan bug produksi.
+- [ ] **Validasi GUI terpaket: klik checkbox dan lifecycle tabel** — buka app hasil build dengan fixture Prioritas 1; kirim klik mouse nyata ke checkbox task dalam kedua keadaan (`[ ]` dan `[x]`), pastikan toggle dan satu langkah Undo. Gerakkan caret masuk/keluar tabel dan amati grid atau fallback secara visual. Tes otomatis saat ini menguji hit-test `EditorTextView.mouseDown` dan callback delegate in-process, bukan klik OS/window-server; `cacheDisplay` offscreen juga tidak membuktikan piksel subview provider tertangkap. Gunakan observasi hierarki view dan visual pada app hidup. Langkah manual terkait: [checklist Prioritas 1, langkah 3 dan 10](priority-1-verification.md). Ini validasi yang masih terbuka, bukan bug produksi yang sudah diketahui.
 
 ---
 

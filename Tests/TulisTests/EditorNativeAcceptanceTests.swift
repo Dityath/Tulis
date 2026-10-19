@@ -32,7 +32,7 @@ private struct NativeEditorHarness {
         window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 720, height: 480), styleMask: [.titled], backing: .buffered, defer: false)
         window.contentView = NSView(frame: window.contentRect(forFrameRect: window.frame))
         window.contentView?.addSubview(view)
-        TestWindowRetainer.retain(window)
+        TestWindowRetainer.retain(view)
         coordinator.refresh(preserving: NSRange(location: (source as NSString).length, length: 0))
     }
 

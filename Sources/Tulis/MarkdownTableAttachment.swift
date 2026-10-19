@@ -4,9 +4,7 @@ import TulisCore
 @MainActor
 final class MarkdownTableAttachment: NSTextAttachment {
     private struct FallbackImageSnapshot: Equatable {
-        let headers: [String]
-        let rows: [[String]]
-        let alignments: [TableAlignment]
+        let revision: UInt64
         let width: CGFloat
         let height: CGFloat
     }
@@ -62,16 +60,10 @@ final class MarkdownTableAttachment: NSTextAttachment {
     /// Retain only this attachment's current fallback image. Caret-only renders
     /// can reuse it when the table's semantic content and geometry are unchanged.
     func updateFallbackImageIfNeeded() {
-        let tableSnapshot = table
-        let headers = tableSnapshot.headers
-        let rows = tableSnapshot.rows
-        let alignments = tableSnapshot.alignments
         let width: CGFloat = 680
         let height = preferredHeight
         let snapshot = FallbackImageSnapshot(
-            headers: headers,
-            rows: rows,
-            alignments: alignments,
+            revision: session.fallbackRevision,
             width: width,
             height: height
         )
@@ -79,6 +71,10 @@ final class MarkdownTableAttachment: NSTextAttachment {
             return
         }
 
+        let tableSnapshot = table
+        let headers = tableSnapshot.headers
+        let rows = tableSnapshot.rows
+        let alignments = tableSnapshot.alignments
         let fullRowCount = max(1, rows.count + 1)
         let columnCount = max(1, headers.count)
         let size = NSSize(width: width, height: height)
@@ -158,6 +154,7 @@ final class MarkdownTableAttachment: NSTextAttachment {
 final class MarkdownTableSession {
     private(set) var sourceRange: NSRange
     private(set) var table: MarkdownTable
+    private(set) var fallbackRevision: UInt64 = 0
     private var onReplaceSource: (NSRange, String) -> Void
     fileprivate var gridView: MarkdownTableGridView?
 
@@ -181,12 +178,17 @@ final class MarkdownTableSession {
             return
         }
         self.table = table
+        fallbackRevision &+= 1
         gridView?.replaceModel(table, rebuild: true)
     }
 
     func commit(_ table: MarkdownTable, rebuild: Bool = false) {
         guard table != self.table else { return }
+        let semanticContentChanged = self.table.headers != table.headers
+            || self.table.rows != table.rows
+            || self.table.alignments != table.alignments
         self.table = table
+        if semanticContentChanged { fallbackRevision &+= 1 }
         if rebuild { gridView?.replaceModel(table, rebuild: true) }
         onReplaceSource(sourceRange, table.serialized())
     }

@@ -34,7 +34,7 @@ private struct ReviewEditorHarness {
         scroll = NSScrollView(frame: window.contentView!.bounds)
         scroll.documentView = view
         window.contentView?.addSubview(scroll)
-        TestWindowRetainer.retain(window)
+        TestWindowRetainer.retain(view)
         coordinator.refresh(preserving: NSRange(location: (source as NSString).length, length: 0))
     }
 

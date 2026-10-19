@@ -41,7 +41,7 @@ private struct ScrollAnchorHarness {
         scroll.autohidesScrollers = false
         scroll.autoresizingMask = [.width, .height]
         window.contentView?.addSubview(scroll)
-        TestWindowRetainer.retain(window)
+        TestWindowRetainer.retain(view)
         // Resolve the legacy scroller's reserved width before sizing the document.
         scroll.layoutSubtreeIfNeeded()
         let contentWidth = scroll.contentSize.width
@@ -354,6 +354,95 @@ struct ScrollAnchorTests {
         #expect(
             abs(documentLineDelta - clipOriginDelta) <= 1,
             "table transition reflow/scroll compensation mismatch: document-line delta=\(documentLineDelta)pt, clip-origin delta=\(clipOriginDelta)pt, viewport-caret delta=\(viewportDelta)pt; table projection compression=\(compression) UTF-16 units"
+        )
+    }
+
+    @Test func typingRefreshPreservesVisibleProseCaretAndScrollAnchor() throws {
+        let h = ScrollAnchorHarness(source)
+        #expect(h.view.textLayoutManager != nil, "editor must remain on TextKit 2")
+        #expect(h.scroll.contentView.bounds.height == 480, "scroll viewport must remain 480pt high")
+
+        // Render once before scrolling so the table above the viewport is already
+        // represented by its attachment when the edit-driven refresh occurs.
+        h.layoutForVisibleContent()
+        h.layoutForVisibleContent()
+        var hasProjectedTable = false
+        h.view.textStorage?.enumerateAttribute(.attachment, in: NSRange(location: 0, length: h.view.textStorage?.length ?? 0)) { value, _, stop in
+            if value is MarkdownTableAttachment {
+                hasProjectedTable = true
+                stop.pointee = true
+            }
+        }
+        #expect(hasProjectedTable, "Table above the viewport must already be projected before typing")
+
+        let documentHeight = h.view.frame.height
+        let desired = max(0, (documentHeight - h.scroll.contentView.bounds.height) * 0.62)
+        h.scroll.contentView.scroll(to: NSPoint(x: 0, y: desired))
+        h.scroll.reflectScrolledClipView(h.scroll.contentView)
+
+        // The caret starts inside the anchor paragraph, so it is the active block and
+        // keeps its Markdown spelling in the projection; accept either spelling.
+        let renderedProse = h.displayRange("anchor prose")
+        let sourceSpellingProse = h.displayRange("anchor **prose**")
+        let prose = try #require(
+            renderedProse.location != NSNotFound ? renderedProse :
+                sourceSpellingProse.location != NSNotFound ? sourceSpellingProse : nil,
+            "Visible prose paragraph missing from initial projection"
+        )
+        let selectionBefore = h.view.selectedRange()
+        #expect(
+            NSLocationInRange(selectionBefore.location, prose),
+            "Initial selection must be in the visible anchor prose paragraph; selection=\(selectionBefore), prose=\(prose)"
+        )
+        h.layoutForVisibleContent(target: selectionBefore)
+        let before = try #require(lineMeasurement(
+            for: selectionBefore,
+            in: h.view,
+            clip: h.scroll.contentView,
+            performViewportLayout: false
+        ), "Initial typing caret geometry unavailable")
+        let originBefore = h.scroll.contentView.bounds.origin.y
+        #expect(before.clipRect.intersects(h.scroll.contentView.bounds), "Initial typing caret line must be visible after scrolling to the middle")
+
+        let sourceBefore = h.box.value
+        let sourceProse = (sourceBefore as NSString).range(of: "anchor **prose**")
+        #expect(sourceProse.location != NSNotFound, "Canonical source prose paragraph missing")
+        let expectedSource = (sourceBefore as NSString).replacingCharacters(
+            in: NSRange(location: sourceProse.location + 1, length: 0),
+            with: "!"
+        )
+
+        // Exercise EditorTextView's real source-edit path and its automatic
+        // Coordinator refresh; do not refresh the projection directly here.
+        h.view.insertText("!", replacementRange: selectionBefore)
+        #expect(h.box.value == expectedSource, "Typing must add exactly one character to canonical source Markdown")
+        #expect(!h.box.value.contains("\u{FFFC}"), "Canonical source Markdown must not contain attachment placeholders")
+        #expect(h.view.textLayoutManager != nil, "Typing refresh switched away from TextKit 2")
+
+        let selectionAfter = h.view.selectedRange()
+        // Force TextKit 2 viewport layout once after the edit, then measure the
+        // edited caret without another viewport-layout pass.
+        h.layoutForVisibleContent(target: selectionAfter)
+        let after = try #require(lineMeasurement(
+            for: selectionAfter,
+            in: h.view,
+            clip: h.scroll.contentView,
+            performViewportLayout: false
+        ), "Post-edit typing caret geometry unavailable")
+        let originAfter = h.scroll.contentView.bounds.origin.y
+        let documentLineDelta = after.documentRect.midY - before.documentRect.midY
+        let originDelta = originAfter - originBefore
+        let caretYDelta = after.viewportCaretY - before.viewportCaretY
+        print("[ScrollAnchor] typing prose: source insertion=\(sourceProse.location + 1), selection \(selectionBefore) -> \(selectionAfter), caret-y delta=\(caretYDelta)pt, document-line delta=\(documentLineDelta)pt, clip-origin delta=\(originDelta)pt")
+
+        #expect(after.clipRect.intersects(h.scroll.contentView.bounds), "Post-edit caret line must remain visible")
+        #expect(
+            abs(caretYDelta) <= 1,
+            "Typing refresh moved viewport-relative caret by \(caretYDelta)pt; document-line delta=\(documentLineDelta)pt, clip-origin delta=\(originDelta)pt"
+        )
+        #expect(
+            abs(documentLineDelta - originDelta) <= 1,
+            "Typing refresh reflow/scroll compensation mismatch: document-line delta=\(documentLineDelta)pt, clip-origin delta=\(originDelta)pt, viewport-caret delta=\(caretYDelta)pt"
         )
     }
 

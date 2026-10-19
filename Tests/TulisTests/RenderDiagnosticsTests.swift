@@ -76,7 +76,7 @@ private struct RenderDiagnosticHarness {
         scroll.documentView = view
         view.frame = NSRect(x: 0, y: 0, width: scroll.contentSize.width, height: 1_200)
         content.addSubview(scroll)
-        TestWindowRetainer.retain(window)
+        TestWindowRetainer.retain(view)
         coordinator.attach(view, scrollView: scroll)
         coordinator.refresh(preserving: NSRange(location: 0, length: 0))
     }

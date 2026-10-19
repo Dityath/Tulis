@@ -36,7 +36,7 @@ private struct CodeStylingHarness {
         view.textContainer?.widthTracksTextView = true
         view.textContainer?.containerSize = NSSize(width: content.bounds.width, height: CGFloat.greatestFiniteMagnitude)
         content.addSubview(view)
-        TestWindowRetainer.retain(window)
+        TestWindowRetainer.retain(view)
         coordinator.refresh(preserving: NSRange(location: 0, length: 0))
     }
 
