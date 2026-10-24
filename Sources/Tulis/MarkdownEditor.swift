@@ -327,6 +327,19 @@ struct MarkdownEditor: NSViewRepresentable {
             isComposing = false
             let edit = TextEdit(range: range, replacement: value)
             let selection = NSRange(location: range.location + value.utf16.count, length: 0)
+            if let pending = pendingImageImport {
+                if let mappedRange = Self.range(pending.range, after: edit) {
+                    pendingImageImport = (pending.data, pending.ext, mappedRange, pending.date)
+                } else {
+                    pendingImageImport = nil
+                    pendingImageImportIsUnconfirmed = false
+                }
+            }
+            if let pending = pendingSaveImport {
+                pendingSaveImport = Self.range(pending.range, after: edit).map {
+                    (pending.data, pending.ext, $0)
+                }
+            }
             apply(EditTransaction(edits: [edit], selection: selection), preservingPendingImport: true)
             scheduleCompletePendingImageImport()
         }
@@ -580,6 +593,15 @@ struct MarkdownEditor: NSViewRepresentable {
             DispatchQueue.main.async { [weak self] in
                 MainActor.assumeIsolated { self?.completePendingImageImport() }
             }
+        }
+
+        private static func range(_ range: NSRange, after edit: TextEdit) -> NSRange? {
+            if NSMaxRange(edit.range) <= range.location {
+                let location = range.location + edit.replacement.utf16.count - edit.range.length
+                return NSRange(location: location, length: range.length)
+            }
+            if NSMaxRange(range) <= edit.range.location { return range }
+            return nil
         }
 
         func completePendingImageImport() {

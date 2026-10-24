@@ -414,6 +414,56 @@ struct EditorNativeAcceptanceTests {
         #expect(files.count == 1)
     }
 
+    @Test func pendingImageImportFollowsEarlierCompositionInsertion() async throws {
+        let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let document = folder.appendingPathComponent("note.md")
+        let h = NativeEditorHarness("hello world")
+        h.view.setSelectedRange(NSRange(location: 11, length: 0))
+        let save = Timer(timeInterval: 0.02, repeats: true) { _ in
+            MainActor.assumeIsolated {
+                if NSApp.modalWindow != nil { NSApp.stopModal(withCode: .alertFirstButtonReturn) }
+            }
+        }
+        RunLoop.main.add(save, forMode: .common)
+        h.coordinator.importImage(nativeAcceptancePNG, ext: "png", at: NSRange(location: 11, length: 0))
+        save.invalidate()
+
+        h.view.setMarkedText("かな", selectedRange: NSRange(location: 2, length: 0), replacementRange: NSRange(location: 6, length: 0))
+        h.coordinator.synchronize(source: h.box.value, documentURL: document)
+        h.coordinator.completePendingImageImport()
+        h.view.unmarkText()
+        for _ in 0..<5 { await Task.yield() }
+
+        #expect(h.box.value.hasPrefix("hello かなworld!["))
+    }
+
+    @Test func compositionOverlappingPendingImportCancelsImport() async throws {
+        let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let document = folder.appendingPathComponent("note.md")
+        let h = NativeEditorHarness("hello world")
+        h.view.setSelectedRange(NSRange(location: 6, length: 5))
+        let save = Timer(timeInterval: 0.02, repeats: true) { _ in
+            MainActor.assumeIsolated {
+                if NSApp.modalWindow != nil { NSApp.stopModal(withCode: .alertFirstButtonReturn) }
+            }
+        }
+        RunLoop.main.add(save, forMode: .common)
+        h.coordinator.importImage(nativeAcceptancePNG, ext: "png", at: NSRange(location: 6, length: 5))
+        save.invalidate()
+
+        h.view.setMarkedText("かな", selectedRange: NSRange(location: 2, length: 0), replacementRange: NSRange(location: 6, length: 3))
+        h.coordinator.synchronize(source: h.box.value, documentURL: document)
+        h.view.unmarkText()
+        for _ in 0..<5 { await Task.yield() }
+
+        #expect(h.box.value == "hello かなld")
+        #expect(!FileManager.default.fileExists(atPath: folder.appendingPathComponent("note.assets").path))
+    }
+
     @Test func directImageImportIsRejectedDuringComposition() throws {
         let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
         try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
