@@ -29,7 +29,8 @@ Tidak ada timer debounce atau flush bergantung pada fokus saat save. Satu Undo
 sumber didaftarkan pada perubahan pertama sesi, kemudian ketikan berikutnya
 memperbarui rentang tabel yang sama. Native field-editor undo tetap dipertahankan.
 Render yang tertunda juga mencegah perubahan URL saat save pertama mereset caret.
-Callback tanpa perubahan isi tidak membuat Undo tambahan. Aksi struktural tabel
+Callback tanpa perubahan isi tidak membuat Undo tambahan. Aksi struktural tabel,
+perintah yang mengubah sumber, Undo/Redo, dan pelepasan editor dari window
 menyelesaikan sesi edit sebelum memakai rentang sumber terbaru.
 
 ## File yang diubah
@@ -38,7 +39,7 @@ menyelesaikan sesi edit sebelum memakai rentang sumber terbaru.
   model tanpa rebuild, penyelesaian sesi, dan pemeriksaan perubahan semantik.
 - `Sources/Tulis/MarkdownEditor.swift`: publikasi binding tanpa render per ketikan,
   pengelolaan rentang/revisi dan Undo sesi, penundaan render, komentar investigasi.
-- `Tests/TulisTests/TableCellSaveTests.swift`: empat tes baru di bawah.
+- `Tests/TulisTests/TableCellSaveTests.swift`: enam tes baru di bawah.
 - `Tests/TulisTests/EditorReviewRegressionTests.swift`: grup Undo eksplisit pada tes
   Tab dimulai sebelum mengetik karena sumber sekarang berubah saat mengetik.
 - Dokumen verifikasi ini.
@@ -60,13 +61,17 @@ notifikasi native. Tidak memanggil `controlTextDidEndEditing` secara manual.
   ketikan tetap satu Undo dokumen; Redo mengembalikan hasil terakhir.
 - `subsequentCellSessionUsesCurrentSourceRangeAndOwnUndo`: rentang berubah panjang,
   teks setelah tabel tetap utuh, dua sesi dapat dibatalkan terpisah.
+- `menuCommandDuringCellEditKeepsSourceAndProjectionConsistent`: perintah Heading 1
+  di antara dua perubahan sel tidak merusak tabel dan proyeksi ikut diperbarui.
+- `detachingAndReattachingEditorDoesNotFreezeRendering`: sesi aktif diselesaikan
+  saat editor dilepas sehingga render dan perintah berikutnya tetap berfungsi.
 
-`./scripts/test.sh`: **lulus**, 67 tes Tulis dalam 13 suite dan 79 tes TulisCore
-(146 tes total). Tes Tab native yang sudah ada juga lulus.
+`./scripts/test.sh`: **lulus**, 69 tes Tulis dalam 13 suite dan 79 tes TulisCore
+(148 tes total). Tes Tab native yang sudah ada juga lulus.
 
-`./scripts/bundle.sh`: **lulus**, build release selesai dalam 53,42 detik dan
-menghasilkan `build/Tulis.app`. `codesign --verify --strict build/Tulis.app`:
-**lulus** (exit 0). `git diff --check`: **bersih**.
+`./scripts/bundle.sh`: **lulus** dan menghasilkan `build/Tulis.app`.
+`codesign --verify --strict build/Tulis.app`: **lulus** (exit 0).
+`git diff --check`: **bersih**.
 
 Tes snapshot memeriksa nilai dokumen yang akan diserialisasi, bukan membuka menu
 Save atau menunggu autosave macOS. Indikasi dirty diuji sebagai pembaruan binding;

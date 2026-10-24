@@ -20,7 +20,7 @@ private final class CellDocumentBox {
 @MainActor
 private struct CellSaveHarness {
     static let source = "| Name | Value |\n| --- | --- |\n| old | data |\n\nAfter\n"
-    let box = CellDocumentBox(source)
+    let box: CellDocumentBox
     let view = EditorTextView(usingTextLayoutManager: true)
     let coordinator: MarkdownEditor.Coordinator
     let window: NSWindow
@@ -28,7 +28,8 @@ private struct CellSaveHarness {
     let host: NSView
     let attachment: MarkdownTableAttachment
 
-    init() throws {
+    init(source: String = CellSaveHarness.source, cellValue: String = "old") throws {
+        box = CellDocumentBox(source)
         _ = NSApplication.shared
         view.isRichText = true
         view.allowsUndo = true
@@ -41,7 +42,7 @@ private struct CellSaveHarness {
         window.contentView = NSView(frame: NSRect(x: 0, y: 0, width: 720, height: 480))
         window.contentView?.addSubview(view)
         TestWindowRetainer.retain(view)
-        coordinator.refresh(preserving: NSRange(location: Self.source.utf16.count, length: 0))
+        coordinator.refresh(preserving: NSRange(location: source.utf16.count, length: 0))
         var table: MarkdownTableAttachment?
         view.textStorage?.enumerateAttribute(.attachment, in: NSRange(location: 0, length: view.string.utf16.count)) { value, _, _ in
             if let value = value as? MarkdownTableAttachment { table = value }
@@ -50,7 +51,7 @@ private struct CellSaveHarness {
         host = attachment.makeHostView()
         window.contentView?.addSubview(host)
         func find(_ parent: NSView) -> NSTextField? {
-            if let field = parent as? NSTextField, field.stringValue == "old" { return field }
+            if let field = parent as? NSTextField, field.stringValue == cellValue { return field }
             return parent.subviews.lazy.compactMap(find).first
         }
         field = try #require(find(host))
@@ -140,6 +141,39 @@ struct TableCellSaveTests {
         undo.undo()
         #expect(h.box.document.text == CellSaveHarness.source)
         #expect(!undo.canUndo)
+    }
+
+    @Test func menuCommandDuringCellEditKeepsSourceAndProjectionConsistent() throws {
+        let source = "Intro\n\n| Name | Value |\n| --- | --- |\n| old | data |\n\nAfter\n"
+        let expected = "# Intro\n\n| Name | Value |\n| --- | --- |\n| BBB | data |\n\nAfter\n"
+        let h = try CellSaveHarness(source: source)
+        h.view.setSelectedRange(NSRange(location: 0, length: 0))
+        try h.type("AAA")
+
+        h.coordinator.perform(.heading(1))
+        try h.type("BBB")
+
+        #expect(h.coordinator.source == expected)
+        #expect(h.box.document.text == expected)
+        #expect(h.view.string.contains("# Intro"))
+        #expect(!h.view.string.contains("BBB"))
+    }
+
+    @Test func detachingAndReattachingEditorDoesNotFreezeRendering() throws {
+        let source = "Intro\n\n| Name | Value |\n| --- | --- |\n| old | data |\n\nAfter\n"
+        let expected = "# Intro\n\n| Name | Value |\n| --- | --- |\n| AAA | data |\n\nAfter\n"
+        let h = try CellSaveHarness(source: source)
+        h.view.setSelectedRange(NSRange(location: 0, length: 0))
+        try h.type("AAA")
+
+        h.view.removeFromSuperview()
+        h.window.contentView?.addSubview(h.view)
+        h.view.setSelectedRange(NSRange(location: 0, length: 0))
+        h.coordinator.perform(.heading(1))
+
+        #expect(h.coordinator.source == expected)
+        #expect(h.box.document.text == expected)
+        #expect(h.view.string.contains("# Intro"))
     }
 
 }

@@ -145,6 +145,7 @@ struct MarkdownEditor: NSViewRepresentable {
 
         func editorWindowDidChange() {
             presentation.invalidateAssets()
+            if textView?.window == nil { finishTableCellEditing() }
             updateCommandAvailability()
             scheduleCompletePendingImageImport()
         }
@@ -684,6 +685,7 @@ struct MarkdownEditor: NSViewRepresentable {
         private func commit(_ newSource: String, selection: NSRange, previousSelection: NSRange? = nil) {
             guard newSource != source, let manager = textView?.undoManager else { return }
             let oldSource = source, oldSelection = previousSelection ?? sourceSelection
+            finishTableCellEditing()
             manager.registerUndo(withTarget: self) { target in target.restore(oldSource, selection: oldSelection) }
             manager.setActionName("Edit Markdown")
             source = newSource
@@ -693,8 +695,8 @@ struct MarkdownEditor: NSViewRepresentable {
         }
 
         private func restore(_ value: String, selection: NSRange) {
-            liveTableEdit = nil
             let previous = source, previousSelection = sourceSelection
+            finishTableCellEditing()
             textView?.undoManager?.registerUndo(withTarget: self) { target in target.restore(previous, selection: previousSelection) }
             source = value; sourceRevision &+= 1; text.wrappedValue = value
             refresh(preserving: selection)
