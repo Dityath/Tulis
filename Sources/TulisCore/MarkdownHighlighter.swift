@@ -29,7 +29,13 @@ public enum MarkdownHighlighter {
     /// Parses `text` and returns spans ordered parent-before-child, so later spans refine earlier ones.
     public static func spans(in text: String) -> [MarkdownSpan] {
         let document = Document(parsing: text)
-        var collector = SpanCollector(locator: SourceLocator(text: text), source: text as NSString)
+        return spans(in: document, locator: SourceLocator(text: text), source: text as NSString)
+    }
+
+    /// Collects spans from an already parsed document. Lets callers that also walk
+    /// the tree for analysis share a single parse and source locator.
+    static func spans(in document: Document, locator: SourceLocator, source: NSString) -> [MarkdownSpan] {
+        var collector = SpanCollector(locator: locator, source: source)
         collector.visit(document)
         return collector.spans
     }

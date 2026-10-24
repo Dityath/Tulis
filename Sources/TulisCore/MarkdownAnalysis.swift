@@ -41,7 +41,9 @@ public struct MarkdownAnalysis: Sendable {
     public init(source: String) {
         self.source = source
         let ns = source as NSString
-        let parsed = MarkdownHighlighter.spans(in: source)
+        let document = Document(parsing: source)
+        let locator = SourceLocator(text: source)
+        let parsed = MarkdownHighlighter.spans(in: document, locator: locator, source: ns)
         spans = parsed
         var foundBlocks: [MarkdownBlock] = []
         for span in parsed where span.kind != .syntaxMarker {
@@ -59,8 +61,8 @@ public struct MarkdownAnalysis: Sendable {
             }
             foundBlocks.append(MarkdownBlock(id: foundBlocks.count, range: span.range, kind: kind))
         }
-        var collector = AnalysisCollector(source: source)
-        collector.visit(Document(parsing: source))
+        var collector = AnalysisCollector(locator: locator)
+        collector.visit(document)
         var items: [MarkdownListItem] = []
         let listEntries = collector.listEntries.filter { $0.range != nil }.sorted { $0.range!.location < $1.range!.location }
         let codeRanges = collector.codeRanges.compactMap(\.range).sorted { $0.location < $1.location }
@@ -161,7 +163,7 @@ private struct AnalysisCollector: MarkupWalker {
     var thematicBreakRanges: [Located] = []
     var paragraphRanges: [Located] = []
 
-    init(source: String) { locator = SourceLocator(text: source) }
+    init(locator: SourceLocator) { self.locator = locator }
     mutating func visitCodeBlock(_ node: Markdown.CodeBlock) { codeRanges.append(LocatedCode(range: node.range.flatMap(locator.range), language: node.language)) }
     mutating func visitImage(_ node: Markdown.Image) {
         imageEntries.append(LocatedImage(range: node.range.flatMap(locator.range), destination: node.source, alt: node.plainText))
