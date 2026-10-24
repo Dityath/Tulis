@@ -78,6 +78,41 @@ struct MarkdownEditor: NSViewRepresentable {
         private var findBatchAllowsUndo = true
         private var pinnedTableRange: NSRange?
         private var assetGeneration: UInt64 = 0
+        private var liveTableEdit: (originalRange: NSRange, range: NSRange, revision: UInt64)?
+
+        /// FileDocument.fileWrapper serializes a value snapshot on a background thread;
+        /// there is no public pre-snapshot save/close notification or guarantee that
+        /// NSDocument ends a field editor first. Publish from controlTextDidChange,
+        /// before any save/autosave snapshot, using the document binding for dirtiness.
+        /// Only splice source here: defer parsing/rendering until editing ends so save
+        /// never rebuilds the live field or moves its caret. Register one undo per session.
+        private func publishTableCell(_ replacement: String, range: NSRange, revision: UInt64) {
+            if liveTableEdit == nil {
+                guard revision == sourceRevision,
+                      NSMaxRange(range) <= source.utf16.count,
+                      (source as NSString).substring(with: range) != replacement else { return }
+                let oldSource = source, oldSelection = sourceSelection
+                textView?.undoManager?.registerUndo(withTarget: self) { target in
+                    target.restore(oldSource, selection: oldSelection)
+                }
+                textView?.undoManager?.setActionName("Edit Table Cell")
+                liveTableEdit = (range, range, revision)
+            }
+            guard var edit = liveTableEdit,
+                  edit.originalRange == range, edit.revision == revision else { return }
+            source = (source as NSString).replacingCharacters(in: edit.range, with: replacement)
+            edit.range.length = replacement.utf16.count
+            liveTableEdit = edit
+            pinnedTableRange = edit.range
+            sourceRevision &+= 1
+            text.wrappedValue = source
+        }
+
+        private func finishTableCellEditing() {
+            guard let edit = liveTableEdit else { return }
+            liveTableEdit = nil
+            refresh(preserving: NSRange(location: NSMaxRange(edit.range), length: 0))
+        }
 
         init(text: Binding<String>, documentURL: URL?, commandTarget: EditorCommandTarget? = nil) {
             self.text = text
@@ -144,6 +179,7 @@ struct MarkdownEditor: NSViewRepresentable {
             documentURL = newDocumentURL
             if sourceChanged {
                 if isMarkedTextActive { discardMarkedComposition() }
+                liveTableEdit = nil
                 pendingImageImport = nil
                 pendingImageImportIsUnconfirmed = false
                 pendingSaveImport = nil
@@ -160,7 +196,7 @@ struct MarkdownEditor: NSViewRepresentable {
         }
 
         func refresh(preserving selection: NSRange? = nil) {
-            guard let view = textView, !isComposing else { return }
+            guard let view = textView, !isComposing, liveTableEdit == nil else { return }
             let currentSelection = selection ?? sourceSelection
             let analysis: MarkdownAnalysis
             if let cached = analysisCache, cached.revision == sourceRevision {
@@ -194,6 +230,14 @@ struct MarkdownEditor: NSViewRepresentable {
              }) { [weak self] range, replacement in
                  self?.replaceSource(range, replacement, expectedRevision: renderRevision)
              }
+            rendered.text.enumerateAttribute(.attachment, in: NSRange(location: 0, length: rendered.text.length)) { value, _, _ in
+                guard let attachment = value as? MarkdownTableAttachment else { return }
+                let range = attachment.sourceRange
+                attachment.session.onCellChange = { [weak self] replacement in
+                    self?.publishTableCell(replacement, range: range, revision: renderRevision)
+                }
+                attachment.session.onCellEndEditing = { [weak self] in self?.finishTableCellEditing() }
+            }
             var hasCodeDecorations = false
             if rendered.text.length > 0 {
                 let fullRange = NSRange(location: 0, length: rendered.text.length)
@@ -649,6 +693,7 @@ struct MarkdownEditor: NSViewRepresentable {
         }
 
         private func restore(_ value: String, selection: NSRange) {
+            liveTableEdit = nil
             let previous = source, previousSelection = sourceSelection
             textView?.undoManager?.registerUndo(withTarget: self) { target in target.restore(previous, selection: previousSelection) }
             source = value; sourceRevision &+= 1; text.wrappedValue = value

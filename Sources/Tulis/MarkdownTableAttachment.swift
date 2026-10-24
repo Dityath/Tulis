@@ -157,6 +157,17 @@ final class MarkdownTableSession {
     private(set) var fallbackRevision: UInt64 = 0
     private var onReplaceSource: (NSRange, String) -> Void
     fileprivate var gridView: MarkdownTableGridView?
+    var onCellChange: ((String) -> Void)?
+    var onCellEndEditing: (() -> Void)?
+
+    func changeCell(_ table: MarkdownTable) {
+        guard let onCellChange else { commit(table); return }
+        guard table.headers != self.table.headers || table.rows != self.table.rows
+                || table.alignments != self.table.alignments else { return }
+        self.table = table
+        fallbackRevision &+= 1
+        onCellChange(table.serialized())
+    }
 
     init(table: MarkdownTable, sourceRange: NSRange, onReplaceSource: @escaping (NSRange, String) -> Void) {
         self.table = table
@@ -183,6 +194,7 @@ final class MarkdownTableSession {
     }
 
     func commit(_ table: MarkdownTable, rebuild: Bool = false) {
+        onCellEndEditing?()
         guard table != self.table else { return }
         let semanticContentChanged = self.table.headers != table.headers
             || self.table.rows != table.rows
@@ -397,15 +409,26 @@ fileprivate final class MarkdownTableGridView: NSView, NSTextFieldDelegate {
         return cell
     }
 
+    func controlTextDidChange(_ notification: Notification) {
+        publishCell(notification)
+    }
+
     func controlTextDidEndEditing(_ notification: Notification) {
+        publishCell(notification)
+        session?.onCellEndEditing?()
+    }
+
+    private func publishCell(_ notification: Notification) {
         guard let field = notification.object as? NSTextField,
               let location = fields[ObjectIdentifier(field)] else { return }
         var updated = model
+        let value = field.currentEditor()?.string ?? field.stringValue
         let changed = location.row < 0
-            ? updated.setHeader(column: location.column, text: field.stringValue)
-            : updated.setCell(row: location.row, column: location.column, text: field.stringValue)
-        guard changed else { field.stringValue = location.row < 0 ? model.headers[location.column] : model.rows[location.row][location.column]; return }
-        commit(updated)
+            ? updated.setHeader(column: location.column, text: value)
+            : updated.setCell(row: location.row, column: location.column, text: value)
+        guard changed else { return }
+        model = updated
+        session?.changeCell(updated)
     }
 
     func controlTextDidBeginEditing(_ notification: Notification) {
