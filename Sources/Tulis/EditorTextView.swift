@@ -158,6 +158,20 @@ final class EditorTextView: NSTextView {
         ignoreStaleMarkedState = true
     }
 
+    /// Drops AppKit's marked-text session without committing it, so a coordinator can adopt a new source.
+    func discardMarkedText() {
+        hasPendingMarkedText = false
+        pendingMarkedValue = nil
+        recentlyUnmarkedValue = nil
+        let wasSuppressing = suppressNativeCommit
+        suppressNativeCommit = true
+        super.unmarkText()
+        suppressNativeCommit = wasSuppressing
+        hasPendingMarkedText = false
+        pendingMarkedValue = nil
+        ignoreStaleMarkedState = true
+    }
+
     override func doCommand(by selector: Selector) {
         if handler?.handleCommand(selector) == true { return }
         super.doCommand(by: selector)

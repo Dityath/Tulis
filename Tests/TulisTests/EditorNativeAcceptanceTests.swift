@@ -309,6 +309,80 @@ struct EditorNativeAcceptanceTests {
         #expect(h.box.value == "xstart **bold** end")
     }
 
+    @Test func menuCommandsAreRejectedDuringCompositionAndCommitPreservesText() {
+        let h = NativeEditorHarness("hello world")
+        h.view.setSelectedRange(NSRange(location: 6, length: 0))
+        h.view.setMarkedText("かな", selectedRange: NSRange(location: 2, length: 0), replacementRange: NSRange(location: NSNotFound, length: 0))
+        #expect(h.view.hasMarkedText())
+        h.coordinator.perform(.heading(1))
+        h.coordinator.perform(.bold)
+        #expect(h.box.value == "hello world")
+        #expect(h.view.hasMarkedText())
+        h.view.unmarkText()
+        #expect(h.box.value == "hello かなworld")
+        h.view.undoManager?.undo()
+        #expect(h.box.value == "hello world")
+    }
+
+    @Test func taskToggleIsRejectedDuringComposition() throws {
+        let h = NativeEditorHarness("- [ ] task\n\noutside")
+        let attachment = try #require(h.firstAttachment() as? MarkdownTaskAttachment)
+        h.view.setSelectedRange(NSRange(location: h.view.string.utf16.count, length: 0))
+        h.view.setMarkedText("かな", selectedRange: NSRange(location: 2, length: 0), replacementRange: NSRange(location: NSNotFound, length: 0))
+        attachment.onToggle()
+        #expect(h.box.value == "- [ ] task\n\noutside")
+        #expect(h.view.hasMarkedText())
+        h.view.unmarkText()
+        #expect(h.box.value == "- [ ] task\n\noutsideかな")
+        #expect(h.view.string.hasSuffix("かな"))
+    }
+
+    @Test func tableEditIsRejectedDuringComposition() throws {
+        let source = "| A | B |\n| --- | --- |\n| left | right |\n\noutside"
+        let h = NativeEditorHarness(source)
+        h.view.setSelectedRange(NSRange(location: h.view.string.utf16.count, length: 0))
+        h.view.setMarkedText("かな", selectedRange: NSRange(location: 2, length: 0), replacementRange: NSRange(location: NSNotFound, length: 0))
+        let attachment = try #require(h.firstAttachment() as? MarkdownTableAttachment)
+        var updated = attachment.table
+        let changed = updated.setCell(row: 0, column: 0, text: "stale")
+        #expect(changed)
+        attachment.replace(with: updated)
+        #expect(h.box.value == source)
+        #expect(h.view.hasMarkedText())
+        h.view.unmarkText()
+        #expect(h.box.value == source + "かな")
+        #expect(!h.box.value.contains("stale"))
+    }
+
+    @Test func externalSynchronizeDiscardsCompositionAndRendersNewSource() {
+        let h = NativeEditorHarness("hello")
+        h.view.setSelectedRange(NSRange(location: 5, length: 0))
+        h.view.setMarkedText("かな", selectedRange: NSRange(location: 2, length: 0), replacementRange: NSRange(location: NSNotFound, length: 0))
+        h.coordinator.synchronize(source: "XYZ", documentURL: nil)
+        #expect(h.view.string == "XYZ")
+        #expect(!h.view.hasMarkedText())
+        h.view.setSelectedRange(NSRange(location: 3, length: 0))
+        h.view.insertText("!", replacementRange: NSRange(location: NSNotFound, length: 0))
+        #expect(h.box.value == "XYZ!")
+    }
+
+    @Test func undoDuringCompositionLeavesSourceAndViewConsistent() {
+        let h = NativeEditorHarness("hello")
+        h.view.setSelectedRange(NSRange(location: 5, length: 0))
+        h.view.insertText(" world", replacementRange: NSRange(location: NSNotFound, length: 0))
+        #expect(h.box.value == "hello world")
+        h.view.setSelectedRange(NSRange(location: 11, length: 0))
+        h.view.setMarkedText("かな", selectedRange: NSRange(location: 2, length: 0), replacementRange: NSRange(location: NSNotFound, length: 0))
+        h.view.undoManager?.undo()
+        #expect(h.box.value == "hello")
+        #expect(h.view.string == "hello")
+        #expect(!h.view.hasMarkedText())
+        h.view.setSelectedRange(NSRange(location: 5, length: 0))
+        h.view.insertText("x", replacementRange: NSRange(location: NSNotFound, length: 0))
+        #expect(h.box.value == "hellox")
+        #expect(h.view.string == "hellox")
+    }
+
     @Test func unsupportedRichPasteUsesPlainTextOnly() {
         let h = NativeEditorHarness("start end")
         let board = NSPasteboard(name: NSPasteboard.Name("tulis-test-\(UUID().uuidString)"))

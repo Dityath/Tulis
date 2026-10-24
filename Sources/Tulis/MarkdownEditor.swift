@@ -69,6 +69,7 @@ struct MarkdownEditor: NSViewRepresentable {
         private var isComposing = false
         private var isCancellingMarkedText = false
         private var markedSourceRange: NSRange?
+        private var isMarkedTextActive: Bool { isComposing || markedSourceRange != nil }
         private var revealAll = false
         private var sourceRevision: UInt64 = 0
         private var isFindReplacementBatch = false
@@ -142,6 +143,7 @@ struct MarkdownEditor: NSViewRepresentable {
             guard sourceChanged || urlChanged else { return }
             documentURL = newDocumentURL
             if sourceChanged {
+                if isMarkedTextActive { discardMarkedComposition() }
                 pendingImageImport = nil
                 pendingImageImportIsUnconfirmed = false
                 pendingSaveImport = nil
@@ -324,6 +326,15 @@ struct MarkdownEditor: NSViewRepresentable {
             markedSourceRange = nil
             isComposing = false
             apply(TextEdit(range: range, replacement: value), selection: NSRange(location: range.location + value.utf16.count, length: 0))
+        }
+
+        /// Cancels any in-flight IME state without committing it, then renders the caller's source.
+        private func discardMarkedComposition() {
+            textView?.discardMarkedText()
+            markedSourceRange = nil
+            isComposing = false
+            isCancellingMarkedText = false
+            lastRenderKey = nil
         }
 
         func cancelMarkedText() {
@@ -522,6 +533,7 @@ struct MarkdownEditor: NSViewRepresentable {
         func showFind() { textView?.findUsingFindBar(nil) }
 
         func importImage(_ data: Data, ext: String, at selection: NSRange) {
+            guard !isMarkedTextActive else { return }
             guard textView != nil else { return }
             guard let projection else { return }
             let sourceRange = sourceRange(forDisplayRange: selection, projection: projection)
@@ -580,6 +592,8 @@ struct MarkdownEditor: NSViewRepresentable {
         }
 
         private func apply(_ transaction: EditTransaction) {
+            // IME composition owns the source until it commits or cancels; external edits are rejected.
+            guard !isMarkedTextActive else { return }
             pendingImageImport = nil
             pendingImageImportIsUnconfirmed = false
             pendingSaveImport = nil
