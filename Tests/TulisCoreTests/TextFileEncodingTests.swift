@@ -62,6 +62,16 @@ import Testing
         }
     }
 
+    @Test func preservesValidReplacementCharacterInDetectedUnicodeEncoding() throws {
+        let body = "A\u{FFFD}B"
+        let data = try #require(body.data(using: .utf32BigEndian))
+        let decoded = TextFileEncoding.decode(data)
+
+        #expect(decoded.text == body)
+        #expect(decoded.encoding.kind == .foundation(String.Encoding.utf32BigEndian.rawValue))
+        #expect(TextFileEncoding.encode(decoded.text, using: decoded.encoding) == data)
+    }
+
     @Test func decodesWindows1252Latin1AndRoundTrips() {
         let data = Data([0x63, 0x61, 0x66, 0xE9])
         let decoded = TextFileEncoding.decode(data)

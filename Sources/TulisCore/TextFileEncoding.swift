@@ -70,8 +70,7 @@ public struct TextFileEncoding: Equatable, Sendable {
 
         for (text, rawEncoding) in detectedCandidates(data) {
             let candidate = TextFileEncoding(kind: .foundation(rawEncoding))
-            if !text.unicodeScalars.contains(where: { $0.value == 0xFFFD }),
-               encodeStrict(text, using: candidate) == data {
+            if encodeStrict(text, using: candidate) == data {
                 return Decoded(text: text, encoding: candidate)
             }
         }
