@@ -210,6 +210,7 @@ struct TableCellFocusToken: Equatable, Sendable {
     /// `-1` identifies a header cell; nonnegative values address data rows.
     let row: Int
     let column: Int
+    let selection: NSRange?
 }
 
 private final class MarkdownTableAttachmentProvider: NSTextAttachmentViewProvider {
@@ -258,7 +259,8 @@ fileprivate final class MarkdownTableGridView: NSView, NSTextFieldDelegate {
 
     var focusedCellToken: TableCellFocusToken? {
         guard let selectedColumn else { return nil }
-        return TableCellFocusToken(row: selectedRow ?? -1, column: selectedColumn)
+        let selection = grid.subviews.lazy.compactMap { self.findField(in: $0)?.currentEditor() as? NSTextView }.first?.selectedRange()
+        return TableCellFocusToken(row: selectedRow ?? -1, column: selectedColumn, selection: selection)
     }
 
     init(session: MarkdownTableSession) {
@@ -442,7 +444,13 @@ fileprivate final class MarkdownTableGridView: NSView, NSTextFieldDelegate {
     func restoreFocus(_ token: TableCellFocusToken?) {
         guard let token, model.headers.indices.contains(token.column) else { return }
         let boundedRow = token.row < 0 ? -1 : min(token.row, max(0, model.rows.count - 1))
-        if let targetField = fieldView(row: boundedRow, column: token.column) { window?.makeFirstResponder(targetField) }
+        guard let targetField = fieldView(row: boundedRow, column: token.column) else { return }
+        window?.makeFirstResponder(targetField)
+        guard let selection = token.selection, let editor = targetField.currentEditor() as? NSTextView else { return }
+        let length = editor.string.utf16.count
+        let location = min(max(0, selection.location), length)
+        let selectionLength = min(max(0, selection.length), length - location)
+        editor.setSelectedRange(NSRange(location: location, length: selectionLength))
     }
 
     private func fieldView(row: Int, column: Int) -> NSTextField? {

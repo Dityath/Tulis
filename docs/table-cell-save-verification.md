@@ -39,7 +39,7 @@ menyelesaikan sesi edit sebelum memakai rentang sumber terbaru.
   model tanpa rebuild, penyelesaian sesi, dan pemeriksaan perubahan semantik.
 - `Sources/Tulis/MarkdownEditor.swift`: publikasi binding tanpa render per ketikan,
   pengelolaan rentang/revisi dan Undo sesi, penundaan render, komentar investigasi.
-- `Tests/TulisTests/TableCellSaveTests.swift`: enam tes baru di bawah.
+- `Tests/TulisTests/TableCellSaveTests.swift`: tujuh tes baru di bawah.
 - `Tests/TulisTests/EditorReviewRegressionTests.swift`: grup Undo eksplisit pada tes
   Tab dimulai sebelum mengetik karena sumber sekarang berubah saat mengetik.
 - Dokumen verifikasi ini.
@@ -65,9 +65,12 @@ notifikasi native. Tidak memanggil `controlTextDidEndEditing` secara manual.
   di antara dua perubahan sel tidak merusak tabel dan proyeksi ikut diperbarui.
 - `detachingAndReattachingEditorDoesNotFreezeRendering`: sesi aktif diselesaikan
   saat editor dilepas sehingga render dan perintah berikutnya tetap berfungsi.
+- `undoDuringCellEditRestoresSourceFocusAndCaret`: Undo saat sel aktif memulihkan
+  sumber, fokus field editor, dan posisi caret; ketikan berikutnya masuk di posisi
+  yang benar.
 
-`./scripts/test.sh`: **lulus**, 69 tes Tulis dalam 13 suite dan 79 tes TulisCore
-(148 tes total). Tes Tab native yang sudah ada juga lulus.
+`./scripts/test.sh`: **lulus**, 70 tes Tulis dalam 13 suite dan 79 tes TulisCore
+(149 tes total). Tes Tab native yang sudah ada juga lulus.
 
 `./scripts/bundle.sh`: **lulus** dan menghasilkan `build/Tulis.app`.
 `codesign --verify --strict build/Tulis.app`: **lulus** (exit 0).
@@ -91,6 +94,8 @@ Status: **belum dijalankan**; hasil otomatis tidak dianggap sebagai bukti UI.
    teks tersimpan atau dialog simpan muncul; pilih Save, lalu buka kembali.
 5. Ulangi dengan menunggu autosave saat sel masih aktif. Periksa isi file/versi
    terbaru. Periksa Undo/Redo setelah sesi edit sel selesai.
+6. Tekan Cmd-Z saat sel masih aktif. Pastikan fokus dan caret tetap di sel, lalu
+   lanjutkan mengetik untuk memeriksa posisi pemulihan secara visual.
 
 ## Penyimpangan dan batas bukti
 

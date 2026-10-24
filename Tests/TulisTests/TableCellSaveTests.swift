@@ -176,4 +176,21 @@ struct TableCellSaveTests {
         #expect(h.view.string.contains("# Intro"))
     }
 
+    @Test func undoDuringCellEditRestoresSourceFocusAndCaret() throws {
+        let h = try CellSaveHarness()
+        let undo = try #require(h.view.undoManager)
+        try h.type("AAA")
+        let editor = try #require(h.field.currentEditor() as? NSTextView)
+        editor.setSelectedRange(NSRange(location: 2, length: 0))
+
+        undo.undo()
+
+        #expect(h.box.document.text == CellSaveHarness.source)
+        let restored = try #require(h.window.firstResponder as? NSTextView)
+        #expect(restored !== h.view)
+        #expect(restored.selectedRange() == NSRange(location: 2, length: 0))
+        restored.insertText("B", replacementRange: restored.selectedRange())
+        #expect(h.box.document.text.contains("| olBd | data |"))
+    }
+
 }
