@@ -51,8 +51,8 @@ Priority 1 implementation is present; native GUI acceptance and manual appearanc
 are still pending. See the [manual verification checklist](docs/priority-1-verification.md)
 and its [fixture](docs/fixtures/priority-1.md). Priority 2–4 remain open.
 
-Whole-document re-projection on every keystroke is measured, not guessed: about 206 ms
-per character on a 1,200-paragraph document, against 0.5 ms for caret movement. Method,
-environment, and recorded numbers: [docs/perf-baseline.md](docs/perf-baseline.md).
+Whole-document re-projection on every keystroke is measured, not guessed: about 141.5 ms
+per character on a 1,200-paragraph document, down from 206 ms, against 0.5 ms for caret
+movement. Method, environment, and recorded numbers: [docs/perf-baseline.md](docs/perf-baseline.md).
 
 Remaining gaps compared to Typora, by priority: [docs/feature-gaps.md](docs/feature-gaps.md).
