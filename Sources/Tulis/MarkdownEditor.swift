@@ -325,7 +325,10 @@ struct MarkdownEditor: NSViewRepresentable {
             guard let range = markedSourceRange else { return }
             markedSourceRange = nil
             isComposing = false
-            apply(TextEdit(range: range, replacement: value), selection: NSRange(location: range.location + value.utf16.count, length: 0))
+            let edit = TextEdit(range: range, replacement: value)
+            let selection = NSRange(location: range.location + value.utf16.count, length: 0)
+            apply(EditTransaction(edits: [edit], selection: selection), preservingPendingImport: true)
+            scheduleCompletePendingImageImport()
         }
 
         /// Cancels any in-flight IME state without committing it, then renders the caller's source.
@@ -344,6 +347,7 @@ struct MarkdownEditor: NSViewRepresentable {
             isCancellingMarkedText = false
             lastRenderKey = nil
             refresh(preserving: NSRange(location: range.location, length: 0))
+            scheduleCompletePendingImageImport()
         }
 
         func beginCancelMarkedText() { isCancellingMarkedText = true }
@@ -580,7 +584,7 @@ struct MarkdownEditor: NSViewRepresentable {
 
         func completePendingImageImport() {
             guard let pending = pendingImageImport else { return }
-            guard documentURL != nil else { return }
+            guard documentURL != nil, !isMarkedTextActive else { return }
             pendingImageImport = nil
             pendingImageImportIsUnconfirmed = false
             guard Date().timeIntervalSince(pending.date) < Self.pendingImportLifetime,
@@ -591,12 +595,14 @@ struct MarkdownEditor: NSViewRepresentable {
             importImage(pending.data, ext: pending.ext, at: display)
         }
 
-        private func apply(_ transaction: EditTransaction) {
+        private func apply(_ transaction: EditTransaction, preservingPendingImport: Bool = false) {
             // IME composition owns the source until it commits or cancels; external edits are rejected.
             guard !isMarkedTextActive else { return }
-            pendingImageImport = nil
-            pendingImageImportIsUnconfirmed = false
-            pendingSaveImport = nil
+            if !preservingPendingImport {
+                pendingImageImport = nil
+                pendingImageImportIsUnconfirmed = false
+                pendingSaveImport = nil
+            }
             guard let result = transaction.apply(to: source) else { return }
             if result.source == source {
                 refresh(preserving: result.selection)

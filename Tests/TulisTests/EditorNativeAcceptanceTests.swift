@@ -383,6 +383,55 @@ struct EditorNativeAcceptanceTests {
         #expect(h.view.string == "hellox")
     }
 
+    @Test func pendingImageImportSurvivesUntilCompositionCommits() async throws {
+        let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let document = folder.appendingPathComponent("note.md")
+        let h = NativeEditorHarness("hello")
+        h.view.setSelectedRange(NSRange(location: 5, length: 0))
+        let save = Timer(timeInterval: 0.02, repeats: true) { _ in
+            MainActor.assumeIsolated {
+                if NSApp.modalWindow != nil { NSApp.stopModal(withCode: .alertFirstButtonReturn) }
+            }
+        }
+        RunLoop.main.add(save, forMode: .common)
+        h.coordinator.importImage(nativeAcceptancePNG, ext: "png", at: NSRange(location: 5, length: 0))
+        save.invalidate()
+
+        h.view.setMarkedText("かな", selectedRange: NSRange(location: 2, length: 0), replacementRange: NSRange(location: NSNotFound, length: 0))
+        h.coordinator.synchronize(source: h.box.value, documentURL: document)
+        h.coordinator.completePendingImageImport()
+        #expect(h.box.value == "hello")
+        #expect(h.view.hasMarkedText())
+
+        h.view.unmarkText()
+        for _ in 0..<5 { await Task.yield() }
+        #expect(h.box.value.contains("かな"))
+        #expect(h.box.value.contains("!["))
+        let assets = folder.appendingPathComponent("note.assets", isDirectory: true)
+        let files = try FileManager.default.contentsOfDirectory(atPath: assets.path)
+        #expect(files.count == 1)
+    }
+
+    @Test func directImageImportIsRejectedDuringComposition() throws {
+        let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let document = folder.appendingPathComponent("note.md")
+        let h = NativeEditorHarness("hello", documentURL: document)
+        h.view.setSelectedRange(NSRange(location: 5, length: 0))
+        h.view.setMarkedText("かな", selectedRange: NSRange(location: 2, length: 0), replacementRange: NSRange(location: NSNotFound, length: 0))
+
+        h.coordinator.importImage(nativeAcceptancePNG, ext: "png", at: NSRange(location: 5, length: 0))
+
+        #expect(h.box.value == "hello")
+        #expect(h.view.hasMarkedText())
+        #expect(!FileManager.default.fileExists(atPath: folder.appendingPathComponent("note.assets").path))
+        h.view.unmarkText()
+        #expect(h.box.value == "helloかな")
+    }
+
     @Test func unsupportedRichPasteUsesPlainTextOnly() {
         let h = NativeEditorHarness("start end")
         let board = NSPasteboard(name: NSPasteboard.Name("tulis-test-\(UUID().uuidString)"))
