@@ -228,12 +228,7 @@ struct TextStorageDiffTests {
                let expectedAttachment = expected[.attachment] as? NSTextAttachment {
                 #expect(actualAttachment === expectedAttachment, "Attachment identity mismatch at UTF-16 index \(index): \(context)")
             }
-            // AppKit resolves font fallback differently for individual emoji scalars.
-            var comparableActual = actual
-            var comparableExpected = expected
-            comparableActual.removeValue(forKey: .font)
-            comparableExpected.removeValue(forKey: .font)
-            guard (comparableActual as NSDictionary).isEqual(to: comparableExpected) else {
+            guard (actual as NSDictionary).isEqual(to: expected) else {
                 Issue.record("Attributes mismatch at UTF-16 index \(index): \(context); actualKeys=\(actual.keys.map(\.rawValue)), expectedKeys=\(expected.keys.map(\.rawValue))")
                 return false
             }
@@ -242,7 +237,7 @@ struct TextStorageDiffTests {
     }
 
     private func attributed(_ string: String, color: NSColor = NSColor(calibratedWhite: 0.2, alpha: 1), randomRuns: Bool = false, seed: UInt64 = 0, attachments: [Int: NSTextAttachment] = [:]) -> NSAttributedString {
-        let result = NSMutableAttributedString(string: string, attributes: [.foregroundColor: color, .font: NSFont(name: "Helvetica", size: 12)!])
+        let result = NSMutableAttributedString(string: string, attributes: [.foregroundColor: color, .font: NSFont(name: "LastResort", size: 12)!])
         if randomRuns, result.length > 0 {
             var random = SeededRandom(seed: seed)
             var location = 0
