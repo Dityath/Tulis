@@ -4,6 +4,8 @@ Tulis is a SwiftUI document app with an AppKit TextKit 2 editor. `TulisCore`
 handles Markdown analysis, range mapping, edit operations, tables, assets, and encoding.
 `Sources/Tulis` handles documents, views, native interactions, and menus.
 
+For build commands and the repository layout, see the [development guide](development.md).
+
 ## Source and presentation
 
 The Markdown string is the source of truth. `MarkdownAnalysis` uses swift-markdown;

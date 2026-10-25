@@ -1,5 +1,11 @@
 # Typora (macOS) — Architecture Study
 
+Historical research note. Tulis now uses the fully native SwiftUI/AppKit/TextKit 2
+approach described as option B below. The original hybrid recommendation is retained
+for context and is not current project direction. Observations apply only to the
+inspected bundle and have not been revalidated against newer Typora releases.
+See [Tulis architecture](architecture.md) for the current implementation.
+
 Target: `/Applications/Typora.app`, version 1.14.9 (universal x86_64 + arm64).
 Scope: architecture only — bundle layout, frameworks, bundled open-source libraries,
 file types, native class names. The proprietary editor core (`appsrc/main.js`) was
@@ -69,11 +75,11 @@ Minimum macOS: 11.0. AppleScript enabled.
 - Plain text: `txt text`
 - Folders (`public.folder`) — opens a folder as a library/sidebar.
 
-## 5. Implications for the Swift rewrite
+## 5. Original design options
 
 Two viable designs:
 
-**A. Hybrid (same shape as Typora) — recommended for v1**
+**A. Hybrid (same shape as Typora) — initial recommendation (not adopted)**
 SwiftUI/AppKit shell + `WKWebView` running an **open-source** WYSIWYG Markdown editor
 (Milkdown or Tiptap, both ProseMirror-based). Swift owns files, windows, menus,
 export, settings; JS owns editing. Bridge via `WKScriptMessageHandler` +

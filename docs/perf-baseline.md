@@ -3,6 +3,9 @@
 Typing latency and caret movement measurements on a large-document fixture, so the
 impact of full reprojection has numbers that can be compared across commits.
 
+All results below are historical snapshots tied to the noted commits or stages,
+not a fresh benchmark of the current checkout.
+
 This is a **measurement baseline**, not a production bug report: there have been no
 complaints and no reproduction in the app currently used by the user. Its values still
 serve as a regression reference.
@@ -21,7 +24,7 @@ alone. All numbers below are from standalone runs.
 
 ## What is measured
 
-| Metrik | Definisi |
+| Metric | Definition |
 | :--- | :--- |
 | `open + first render + layout` | Assemble an offscreen view and window, run the first `Coordinator.refresh()` on the full document, then lay out the viewport. |
 | `keystroke` | One `EditorTextView.insertText` through the source edit → projection `refresh()` → `layoutSubtreeIfNeeded()` path for the text view and clip view. Discard 5 warm-up keystrokes. |
@@ -49,7 +52,7 @@ Caret movement is tested in paragraph 1,000.
 
 Two consecutive runs on the same machine and commit:
 
-| Metrik | Run 1 | Run 2 |
+| Metric | Run 1 | Run 2 |
 | :--- | ---: | ---: |
 | `open + first render + layout` | 503.0 ms | 470.5 ms |
 | `keystroke` median (n=30) | 206.0 ms | 197.8 ms |
@@ -58,7 +61,7 @@ Two consecutive runs on the same machine and commit:
 | `caret move` median (n=30) | 0.5 ms | 0.5 ms |
 | `caret move` p95 | 0.7 ms | 0.6 ms |
 | `caret move` max | 93.5 ms | 94.4 ms |
-| Footprint proses | 5,4 MB → 98,4 MB | 5,4 MB → 96,5 MB |
+| Process footprint | 5.4 MB → 98.4 MB | 5.4 MB → 96.5 MB |
 
 ## Results after Stage 0 (single parse)
 
@@ -66,14 +69,14 @@ Stage 0 combined `Document(parsing:)` and `SourceLocator`, previously built twic
 once for spans and once for analysis — into one parse and one shared locator. One
 `scripts/perf.sh` run after the change:
 
-| Metrik | Sebelum | Sesudah |
+| Metric | Before | After |
 | :--- | ---: | ---: |
 | `open + first render + layout` | 503.0 / 470.5 ms | 345.7 ms |
 | `keystroke` median (n=30) | 206.0 / 197.8 ms | **151.6 ms** |
 | `keystroke` p95 | 222.3 / 221.5 ms | 157.3 ms |
 | `keystroke` max | 231.2 / 238.3 ms | 159.8 ms |
 | `caret move` median (n=30) | 0.5 ms | 0.5 ms |
-| Footprint proses | 5,4 MB → 96,5 MB | 5,3 MB → 103,4 MB |
+| Process footprint | 5.4 MB → 96.5 MB | 5.3 MB → 103.4 MB |
 
 Median typing fell by ~50 ms (~25%). Higher memory use is a side effect of the single
 parse retaining `Document` during analysis.
@@ -122,7 +125,7 @@ delete+insert splice, and Myers only as a lazy fallback when more than 64 lines 
 `TULIS_PROFILE=1` instrumentation on 37 typing refreshes (direct replacement path active
 34/37, one Myers fallback):
 
-| Tahap `applyIncrementally` | Median | Rata-rata | Maks |
+| `applyIncrementally` stage | Median | Mean | Max |
 | :--- | ---: | ---: | ---: |
 | `sp-scan` | 1.47 ms | 1.42 ms | 1.60 ms |
 | `sp-align` | 0.01 ms | 0.14 ms | 1.76 ms |
@@ -139,7 +142,7 @@ attribute enumeration + dictionary comparison, no longer diffing.
 
 One uninstrumented `scripts/perf.sh` run after v4:
 
-| Metrik | Sebelum (Stage 0) | Sesudah (v4) |
+| Metric | Before (Stage 0) | After (v4) |
 | :--- | ---: | ---: |
 | `open + first render + layout` | 345.7 ms | 438.3 ms\* |
 | `keystroke` median (n=30) | 151.6 ms | **141.5 ms** |
@@ -147,7 +150,7 @@ One uninstrumented `scripts/perf.sh` run after v4:
 | `keystroke` max | 159.8 ms | 144.4 ms |
 | `caret move` median (n=30) | 0.5 ms | 0.5 ms |
 | `caret move` max | ~94 ms | 90.0 ms |
-| Footprint proses | 5,3 MB → 103,4 MB | 5,4 MB → 105,1 MB |
+| Process footprint | 5.3 MB → 103.4 MB | 5.4 MB → 105.1 MB |
 
 \* `open + first render` does not use the diff path, so this difference is run-to-run
 variation (the preceding instrumented run was 367.4 ms), not a regression. Compared
@@ -161,7 +164,7 @@ middle of the document, through `doCommand(by: insertNewline)`), `caret across p
 paragraphs` (caret stepped through 30 consecutive plain paragraphs spliced into the
 fixture, since the generated paragraphs all contain inline syntax), and `memory after
 typing` (footprint before/after 300 keystrokes). "Before" is the base commit `d036782`
-with the identical test file; "after" is HEAD. Two runs each, standalone, debug build.
+with the identical test file; "after" is the historical checkout identified below. Two runs each, standalone, debug build.
 
 | | |
 | :--- | :--- |
@@ -210,9 +213,9 @@ paragraphs are unchanged within run-to-run noise. Numbers come from debug test b
   on every keystroke ([Incremental styling](feature-gaps.md)). The passes so far removed
   duplicate parsing, diffing, and attribute work; analysis and rendering still cover the
   full document for each character.
-- **Memory is ≈ 52–55 MB** of process footprint for a 237-thousand-unit UTF-16
+- **Recorded memory was ≈ 55 MB** of process footprint for a 237-thousand-unit UTF-16
   projection with attachments and TextKit structures (≈ 100 MB before the pass), and
-  300 keystrokes add about 11–21 MB instead of ~383 MB. This is the test process
+  300 keystrokes added about 15–21 MB instead of ~383 MB. This is the test process
   footprint (runner, harness, window), not the app's clean footprint.
 - **The test ceiling guards against regressions; it is not a target.**
   `LargeDocumentPerformanceTests` uses a 400 ms ceiling for median typing and caret
@@ -223,7 +226,8 @@ paragraphs are unchanged within run-to-run noise. Numbers come from debug test b
 
 - Measures only an offscreen window in the test process; app run loop, frame drawing,
   and window server interaction are not included.
-- One device and one commit; no comparison across machines or macOS versions yet.
+- One device across the recorded commits/stages; no comparison across machines or
+  macOS versions yet.
 - Typed text is a single ASCII character in a plain paragraph; IME, paste,
   and multibyte edits are not measured.
-- Numbers come from a debug build. Release builds are faster; this is not a comparison.
+- Numbers come from debug builds; release-build performance was not measured here.
