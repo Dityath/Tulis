@@ -1,0 +1,96 @@
+import AppKit
+import TulisCore
+
+/// Table cell sessions and block (Markdown source) editing.
+extension MarkdownEditor.Coordinator {
+    func beginTableCellEditing(_ range: NSRange) -> Bool {
+        guard !isMarkedTextActive, projection?.analysis.source == source,
+              range.location >= 0, NSMaxRange(range) <= source.utf16.count else { return false }
+        liveCellEdit = (range, range, sourceRevision, false)
+        liveCellUndoRange = nil
+        return true
+    }
+
+    func publishTableCell(_ replacement: String) {
+        guard var edit = liveCellEdit else { return }
+        let newSource = (source as NSString).replacingCharacters(in: edit.range, with: replacement)
+        guard newSource != source else { return }
+        if !edit.changed {
+            // One undo step per session: it restores the original table fragment at the table's current range.
+            let original = (source as NSString).substring(with: edit.originalRange)
+            let sessionRange = SessionRange(edit.range)
+            liveCellUndoRange = sessionRange
+            registerUndo(replacing: original, selection: sourceSelection, rangeLength: replacement.utf16.count) { sessionRange.range }
+            textView?.undoManager?.setActionName("Edit Table Cell")
+            edit.changed = true
+        }
+        remapEditingBlock(from: source, to: newSource)
+        source = newSource
+        edit.range.length = replacement.utf16.count
+        liveCellEdit = edit
+        liveCellUndoRange?.range = edit.range
+        sourceRevision &+= 1
+        text.wrappedValue = newSource
+        // FileDocument may snapshot now. Defer projection/layout until the
+        // cell editor ends so saves never rebuild the active native control.
+    }
+
+    func finishTableCellEditing() {
+        guard let edit = liveCellEdit else { return }
+        liveCellEdit = nil
+        refresh(preserving: NSRange(location: NSMaxRange(edit.range), length: 0))
+    }
+
+    func blockRange(_ range: NSRange, from revision: UInt64) -> NSRange? {
+        if revision == sourceRevision { return range }
+        guard let edit = liveCellEdit, revision == edit.revision else { return nil }
+        if range == edit.originalRange { return edit.range }
+        if range.location >= NSMaxRange(edit.originalRange) {
+            return NSRange(location: range.location + edit.range.length - edit.originalRange.length, length: range.length)
+        }
+        return NSMaxRange(range) <= edit.originalRange.location ? range : nil
+    }
+
+    func beginBlockEditing(_ range: NSRange) {
+        guard !isMarkedTextActive, range.location >= 0, NSMaxRange(range) <= source.utf16.count else { return }
+        textView?.finishTableCellEditing()
+        editingBlockRange = range
+        lastRenderKey = nil
+        refresh(preserving: NSRange(location: range.location, length: 0))
+        textView?.window?.makeFirstResponder(textView)
+        textView?.scrollRangeToVisible(textView?.selectedRange() ?? .init(location: 0, length: 0))
+    }
+
+    func finishBlockEditing() {
+        textView?.finishTableCellEditing()
+        guard !isMarkedTextActive, let range = editingBlockRange else { return }
+        let selection = sourceSelection
+        let outside = selection.location < range.location || selection.location > NSMaxRange(range)
+        editingBlockRange = nil
+        lastRenderKey = nil
+        refresh(preserving: outside ? selection : NSRange(location: min(NSMaxRange(range), source.utf16.count), length: 0))
+        textView?.window?.makeFirstResponder(textView)
+    }
+
+    /// Track the editing region through every canonical source mutation, including
+    /// IME and Undo. It must survive temporarily invalid tables/fences/image syntax.
+    func remapEditingBlock(from old: String, to new: String) {
+        guard let range = editingBlockRange else { return }
+        let before = old as NSString, after = new as NSString
+        var prefix = 0
+        while prefix < min(before.length, after.length), before.character(at: prefix) == after.character(at: prefix) { prefix += 1 }
+        var suffix = 0
+        while suffix < min(before.length, after.length) - prefix,
+              before.character(at: before.length - suffix - 1) == after.character(at: after.length - suffix - 1) { suffix += 1 }
+        let oldEnd = before.length - suffix
+        let delta = after.length - before.length
+        if oldEnd < range.location {
+            editingBlockRange = NSRange(location: range.location + delta, length: range.length)
+        } else if prefix <= NSMaxRange(range) {
+            let start = min(range.location, prefix)
+            let end = max(prefix + (after.length - prefix - suffix), NSMaxRange(range) + delta)
+            editingBlockRange = NSRange(location: start, length: max(0, min(after.length, end) - start))
+        }
+        if editingBlockRange?.length == 0 { editingBlockRange = nil }
+    }
+}

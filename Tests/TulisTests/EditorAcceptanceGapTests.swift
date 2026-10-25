@@ -244,14 +244,11 @@ struct EditorAcceptanceGapTests {
         defer { try? FileManager.default.removeItem(at: folder) }
         let document = folder.appendingPathComponent("note.md")
         let h = GapHarness("hello", documentURL: document)
-        // The failure path shows a modal NSAlert; dismiss it as soon as the modal session starts.
-        let dismiss = Timer(timeInterval: 0.05, repeats: true) { _ in
-            MainActor.assumeIsolated { if NSApp.modalWindow != nil { NSApp.abortModal() } }
-        }
-        RunLoop.main.add(dismiss, forMode: .common)
-        defer { dismiss.invalidate() }
+        var alerts: [String] = []
+        h.coordinator.presentAlert = { alert in alerts.append(alert.messageText); return .alertFirstButtonReturn }
         let garbage = Data((0..<64).map { _ in UInt8.random(in: 0...255) })
         h.coordinator.importImage(garbage, ext: "png", at: NSRange(location: 5, length: 0))
+        #expect(alerts == ["Could not add this image."])
         #expect(h.box.value == "hello")
         let assets = folder.appendingPathComponent("note.assets", isDirectory: true)
         let contents = (try? FileManager.default.contentsOfDirectory(atPath: assets.path)) ?? []

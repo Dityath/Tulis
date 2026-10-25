@@ -390,14 +390,8 @@ struct EditorNativeAcceptanceTests {
         let document = folder.appendingPathComponent("note.md")
         let h = NativeEditorHarness("hello")
         h.view.setSelectedRange(NSRange(location: 5, length: 0))
-        let save = Timer(timeInterval: 0.02, repeats: true) { _ in
-            MainActor.assumeIsolated {
-                if NSApp.modalWindow != nil { NSApp.stopModal(withCode: .alertFirstButtonReturn) }
-            }
-        }
-        RunLoop.main.add(save, forMode: .common)
+        h.coordinator.presentAlert = { _ in .alertFirstButtonReturn }
         h.coordinator.importImage(nativeAcceptancePNG, ext: "png", at: NSRange(location: 5, length: 0))
-        save.invalidate()
 
         h.view.setMarkedText("かな", selectedRange: NSRange(location: 2, length: 0), replacementRange: NSRange(location: NSNotFound, length: 0))
         h.coordinator.synchronize(source: h.box.value, documentURL: document)
@@ -421,14 +415,8 @@ struct EditorNativeAcceptanceTests {
         let document = folder.appendingPathComponent("note.md")
         let h = NativeEditorHarness("hello world")
         h.view.setSelectedRange(NSRange(location: 11, length: 0))
-        let save = Timer(timeInterval: 0.02, repeats: true) { _ in
-            MainActor.assumeIsolated {
-                if NSApp.modalWindow != nil { NSApp.stopModal(withCode: .alertFirstButtonReturn) }
-            }
-        }
-        RunLoop.main.add(save, forMode: .common)
+        h.coordinator.presentAlert = { _ in .alertFirstButtonReturn }
         h.coordinator.importImage(nativeAcceptancePNG, ext: "png", at: NSRange(location: 11, length: 0))
-        save.invalidate()
 
         h.view.setMarkedText("かな", selectedRange: NSRange(location: 2, length: 0), replacementRange: NSRange(location: 6, length: 0))
         h.coordinator.synchronize(source: h.box.value, documentURL: document)
@@ -446,14 +434,8 @@ struct EditorNativeAcceptanceTests {
         let document = folder.appendingPathComponent("note.md")
         let h = NativeEditorHarness("hello world")
         h.view.setSelectedRange(NSRange(location: 6, length: 5))
-        let save = Timer(timeInterval: 0.02, repeats: true) { _ in
-            MainActor.assumeIsolated {
-                if NSApp.modalWindow != nil { NSApp.stopModal(withCode: .alertFirstButtonReturn) }
-            }
-        }
-        RunLoop.main.add(save, forMode: .common)
+        h.coordinator.presentAlert = { _ in .alertFirstButtonReturn }
         h.coordinator.importImage(nativeAcceptancePNG, ext: "png", at: NSRange(location: 6, length: 5))
-        save.invalidate()
 
         h.view.setMarkedText("かな", selectedRange: NSRange(location: 2, length: 0), replacementRange: NSRange(location: 6, length: 3))
         h.coordinator.synchronize(source: h.box.value, documentURL: document)
