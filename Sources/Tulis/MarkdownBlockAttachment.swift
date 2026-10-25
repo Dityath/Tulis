@@ -14,6 +14,10 @@ final class MarkdownBlockPreview {
     var onEdit: () -> Void
     private(set) var cells: [[NSAttributedString]] = []
     private var measuredRows: (width: CGFloat, heights: [CGFloat])?
+    private var measuredCode: (width: CGFloat, height: CGFloat)?
+    private(set) var codeMeasurementCount = 0
+    private var cachedFallback: (width: CGFloat, image: NSImage)?
+    private var drawingView: MarkdownBlockPreviewView?
     private(set) var codeText: NSAttributedString?
     static let toolbarHeight: CGFloat = 32
     static let padding: CGFloat = 10
@@ -33,17 +37,7 @@ final class MarkdownBlockPreview {
                 .font: EditorTheme.codeFont, .foregroundColor: NSColor.labelColor,
             ])
             for token in CodeSyntaxHighlighter.tokens(in: source, language: language) {
-                let color: NSColor
-                switch token.kind {
-                case .keyword: color = .systemPurple
-                case .string: color = .systemRed
-                case .comment, .operator: color = .secondaryLabelColor
-                case .number: color = .systemOrange
-                case .type: color = .systemTeal
-                case .function: color = .systemBlue
-                case .property: color = .systemIndigo
-                }
-                text.addAttribute(.foregroundColor, value: color, range: token.range)
+                text.addAttribute(.foregroundColor, value: EditorTheme.codeTokenColor(token.kind), range: token.range)
             }
             codeText = text
         case .image: break
@@ -52,9 +46,9 @@ final class MarkdownBlockPreview {
 
     var title: String {
         switch content {
-        case .table: return "Tabel"
-        case .image: return "Gambar"
-        case .code(_, let language): return language?.isEmpty == false ? language! : "Kode"
+        case .table: return "Table"
+        case .image: return "Image"
+        case .code(_, let language): return language?.isEmpty == false ? language! : "Code"
         }
     }
 
@@ -103,7 +97,15 @@ final class MarkdownBlockPreview {
         case .image(let image, _, _):
             body = image.map { $0.size.height * min(1, width / max(1, $0.size.width)) } ?? 88
         case .code:
-            body = max(28, Self.textHeight(codeText!, width: max(1, width - 20))) + 20
+            let textWidth = max(1, width - 20)
+            if let measuredCode, measuredCode.width == width {
+                body = measuredCode.height
+            } else {
+                let height = max(28, Self.textHeight(codeText!, width: textWidth)) + 20
+                measuredCode = (width, height)
+                codeMeasurementCount += 1
+                body = height
+            }
         }
         return Self.toolbarHeight + body + 2
     }
@@ -149,16 +151,21 @@ final class MarkdownBlockPreview {
     }
 
     func fallbackImage(width: CGFloat) -> NSImage {
-        let reference = BlockStrongReference(self)
+        if let cachedFallback, cachedFallback.width == width { return cachedFallback.image }
+        let reference = BlockMainThreadReference(self)
         let size = NSSize(width: width, height: height(width: width))
         let image = NSImage(size: size, flipped: true) { rect in
             MainActor.assumeIsolated {
-                let view = MarkdownBlockPreviewView(preview: reference.value, width: rect.width, showsControls: false)
+                guard let preview = reference.value else { return false }
+                let view = preview.drawingView ?? MarkdownBlockPreviewView(preview: preview, width: rect.width, showsControls: false)
+                preview.drawingView = view
+                view.setFrameSize(NSSize(width: rect.width, height: rect.height))
                 view.draw(rect)
                 return true
             }
         }
         image.cacheMode = .never
+        cachedFallback = (width, image)
         return image
     }
 
@@ -166,17 +173,27 @@ final class MarkdownBlockPreview {
 }
 
 @MainActor
-final class MarkdownBlockAttachment: NSTextAttachment {
-    let preview: MarkdownBlockPreview
+final class MarkdownBlockAttachment: MarkdownPreviewAttachment {
     var sourceRange: NSRange
     init(preview: MarkdownBlockPreview, sourceRange: NSRange) {
-        self.preview = preview
         self.sourceRange = sourceRange
-        super.init(data: nil, ofType: nil)
-        allowsTextAttachmentView = false
+        super.init(preview: preview)
         if case .image(let image?, _, _) = preview.content { self.image = image }
         else { image = preview.fallbackImage(width: 680) }
         bounds = CGRect(x: 0, y: 0, width: 680, height: preview.height(width: 680))
+    }
+    required init?(coder: NSCoder) { nil }
+
+}
+
+@MainActor
+class MarkdownPreviewAttachment: NSTextAttachment {
+    let preview: MarkdownBlockPreview
+
+    init(preview: MarkdownBlockPreview) {
+        self.preview = preview
+        super.init(data: nil, ofType: nil)
+        allowsTextAttachmentView = false
     }
     required init?(coder: NSCoder) { nil }
 
@@ -261,10 +278,5 @@ private final class MarkdownBlockPreviewView: NSView {
 /// reference bridges their nonisolated Objective-C signatures without retaining views.
 final class BlockMainThreadReference<Value: AnyObject>: @unchecked Sendable {
     weak var value: Value?
-    init(_ value: Value) { self.value = value }
-}
-
-private final class BlockStrongReference<Value: AnyObject>: @unchecked Sendable {
-    let value: Value
     init(_ value: Value) { self.value = value }
 }

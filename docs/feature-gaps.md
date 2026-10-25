@@ -1,57 +1,57 @@
-# Fitur yang Belum Ada (dibanding Typora)
+# Features Not Yet Available (Compared with Typora)
 
-Daftar fitur yang ada di Typora tapi belum ada di Tulis v0.1.
-Sumber pembanding: fitur publik Typora dan hasil studi bundle di
+Features available in Typora but not yet in Tulis v0.1.
+Comparison sources: Typora's public features and the bundle study in
 [typora-architecture-study.md](typora-architecture-study.md).
 
-Dokumen ini hanya memuat pekerjaan yang masih terbuka. Fitur yang tersedia ada di
-[README](../README.md); pengujian manual yang belum selesai ada di
-[checklist verifikasi](priority-1-verification.md).
+This document lists only open work. Available features are in the
+[README](../README.md); pending manual testing is in the
+[verification checklist](priority-1-verification.md).
 
-## Prioritas 2 — Workspace & navigasi
+## Priority 2 — Workspace & navigation
 
-- [ ] **Sidebar outline**: daftar heading, klik untuk lompat
-- [ ] **Buka folder** sebagai library (daftarkan `public.folder` di Info.plist)
-- [ ] File tree / file list di sidebar
-- [ ] **Quick Open** (⌘⇧O) untuk mencari file di folder
-- [ ] **Pencarian di seluruh folder** (ripgrep atau pencarian native)
-- [ ] **Word count**, jumlah karakter, dan waktu baca di status bar
-- [ ] **Focus mode** — pudarkan semua kecuali paragraf aktif
-- [ ] **Typewriter mode** — baris aktif selalu di tengah layar
-- [ ] Klik link ke file `.md` lain atau ke heading (`#anchor`)
-- [ ] **Mode source code** (⌘/) — tampilkan Markdown mentah tanpa styling
+- [ ] **Sidebar outline**: heading list, click to jump
+- [ ] **Open folder** as a library (register `public.folder` in Info.plist)
+- [ ] File tree / file list in the sidebar
+- [ ] **Quick Open** (⌘⇧O) to search for files in a folder
+- [ ] **Search the entire folder** (ripgrep or native search)
+- [ ] **Word count**, character count, and reading time in the status bar
+- [ ] **Focus mode** — dim everything except the active paragraph
+- [ ] **Typewriter mode** — keep the active line centered on screen
+- [ ] Click links to other `.md` files or to headings (`#anchor`)
+- [ ] **Source code mode** (⌘/) — show raw Markdown without styling
 
-## Prioritas 3 — Output & kustomisasi
+## Priority 3 — Output & customization
 
-- [ ] **Ekspor HTML**
-- [ ] **Ekspor PDF** dengan bookmark / outline
+- [ ] **Export HTML**
+- [ ] **Export PDF** with bookmarks / outline
 - [ ] Print
-- [ ] Ekspor & impor via **Pandoc** (Word, EPUB, LaTeX, RTF, dll.)
-- [ ] **Tema kustom** di luar mode terang/gelap bawaan
-- [ ] Font & ukuran font kustom
-- [ ] Jendela **Preferences**
-- [ ] **Smart paste**: paste HTML dari web → otomatis jadi Markdown
-- [ ] Copy sebagai HTML / Markdown
-- [ ] Shortcut kustom
-- [ ] Lokalisasi (minimal Inggris & Indonesia)
+- [ ] Export & import via **Pandoc** (Word, EPUB, LaTeX, RTF, etc.)
+- [ ] **Custom themes** beyond the built-in light/dark modes
+- [ ] Custom font and font size
+- [ ] **Preferences** window
+- [ ] **Smart paste**: paste HTML from the web → automatically convert it to Markdown
+- [ ] Copy as HTML / Markdown
+- [ ] Custom shortcuts
+- [ ] Localization (at least English & Indonesian)
 - [ ] Auto-update (Sparkle)
-- [ ] Perintah CLI `tulis file.md`
+- [ ] CLI command `tulis file.md`
 
-## Prioritas 4 — Sintaks lanjutan
+## Priority 4 — Advanced syntax
 
-- [ ] **Rumus inline** `$...$` dan **blok** `$$...$$` (perlu parser tambahan; render native, mis. SwiftMath)
-- [ ] **Diagram Mermaid** / flowchart / sequence (belum ada renderer native — WKWebView offscreen → gambar, atau ditunda)
+- [ ] **Inline math** `$...$` and **block math** `$$...$$` (requires an additional parser; native rendering, e.g. SwiftMath)
+- [ ] **Mermaid diagrams** / flowcharts / sequences (no native renderer yet — offscreen WKWebView → image, or defer)
 - [ ] Footnote `[^1]`
-- [ ] Highlight `==teks==`
+- [ ] Highlight `==text==`
 - [ ] Superscript `^x^` / subscript `~x~`
-- [ ] Emoji `:smile:` dengan autocomplete
+- [ ] Emoji `:smile:` with autocomplete
 - [ ] YAML front matter
-- [ ] `[toc]` — daftar isi otomatis
+- [ ] `[toc]` — automatic table of contents
 - [ ] HTML inline
 
-## Teknis / non-fitur
+## Technical / non-feature work
 
-- [ ] **Styling incremental** — dokumen masih di-parse ulang setiap ketikan. Sudah terukur: median **141,5 ms per karakter**, turun dari 206 ms, pada fixture 1.200 paragraf, sementara perpindahan caret hanya 0,5 ms — lihat [baseline performa dokumen besar](perf-baseline.md).
-- [ ] **Normalisasi font fallback TextKit** — `NSTextStorage` dapat mengganti font emoji/CJK dengan font fallback, sedangkan target render tetap memakai font tema. Perbandingan kamus atribut di `TextStorageDiff.syncAttributes` kemudian menganggap run tersebut selalu berbeda dan menulis ulang atribut pada setiap refresh. Isi Markdown tetap aman, tetapi dokumen dengan banyak emoji/CJK dapat membayar invalidasi layout dan penulisan atribut berulang. Perlu perbandingan terhadap font hasil resolusi TextKit/CoreText tanpa menutupi perubahan atribut eksplisit, plus pengukuran performa tersendiri.
-- [ ] Aktifkan **spell check** secara eksplisit
-- [ ] **Validasi GUI terpaket: klik checkbox dan lifecycle tabel** — buka app hasil build dengan fixture Prioritas 1; kirim klik mouse nyata ke checkbox task dalam kedua keadaan (`[ ]` dan `[x]`), pastikan toggle dan satu langkah Undo. Gerakkan caret masuk/keluar tabel, lalu klik Edit/Selesai dan amati preview secara visual. Tes otomatis saat ini menguji hit-test `EditorTextView.mouseDown` dan callback delegate in-process, bukan klik OS/window-server; `cacheDisplay` offscreen juga tidak membuktikan piksel subview provider tertangkap. Gunakan observasi hierarki view dan visual pada app hidup. Langkah manual terkait: [checklist Prioritas 1, langkah 3 dan 10](priority-1-verification.md). Ini validasi yang masih terbuka, bukan bug produksi yang sudah diketahui.
+- [ ] **Incremental styling** — the document is still reparsed on every keystroke. Measured median: **141.5 ms per character**, down from 206 ms, on the 1,200-paragraph fixture, while caret movement takes only 0.5 ms — see the [large-document performance baseline](perf-baseline.md).
+- [ ] **Normalize TextKit fallback fonts** — `NSTextStorage` can replace emoji/CJK fonts with fallback fonts, while the render target continues to use the theme font. The attribute dictionary comparison in `TextStorageDiff.syncAttributes` then treats that run as perpetually different and rewrites its attributes on every refresh. Markdown content remains safe, but documents with many emoji/CJK characters may incur layout invalidation and repeated attribute writes. Compare resolved TextKit/CoreText fonts without masking explicit attribute changes, and measure performance separately.
+- [ ] Explicitly enable **spell check**
+- [ ] **Packaged GUI validation: checkbox clicks and table lifecycle** — open the built app with the Priority 1 fixture; send real mouse clicks to task checkboxes in both states (`[ ]` and `[x]`), and confirm toggling and a single Undo step. Move the caret into and out of the table, then click Edit/Done and inspect the preview visually. Current automated tests exercise `EditorTextView.mouseDown` hit testing and the in-process delegate callback, not OS/window-server clicks; offscreen `cacheDisplay` also does not prove that provider subview pixels were captured. Inspect the view hierarchy and visuals in the live app. Related manual steps: [Priority 1 checklist, steps 3 and 10](priority-1-verification.md). This is pending validation, not a known production bug.

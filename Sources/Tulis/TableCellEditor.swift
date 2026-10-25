@@ -34,7 +34,7 @@ final class TableCellEditor: NSObject, NSTextViewDelegate {
         textView.delegate = self
         textView.onFinish = { [weak self] direction in self?.onFinish?(direction) }
         textView.onCommit = { [weak self] in self?.publish() }
-        textView.setAccessibilityLabel(row == 0 ? "Header tabel, kolom \(column + 1)" : "Sel tabel, baris \(row), kolom \(column + 1)")
+        textView.setAccessibilityLabel(row == 0 ? "Table header, column \(column + 1)" : "Table cell, row \(row), column \(column + 1)")
         scroll.documentView = textView
         scroll.hasVerticalScroller = true
         scroll.autohidesScrollers = true
@@ -53,8 +53,7 @@ final class TableCellEditor: NSObject, NSTextViewDelegate {
 
     func publish() {
         guard !textView.hasMarkedText() else { return }
-        let value = textView.string.replacingOccurrences(of: "\r\n", with: " ")
-            .replacingOccurrences(of: "\n", with: " ").replacingOccurrences(of: "\r", with: " ")
+        let value = TableCellTextView.normalizedCellText(textView.string)
         let changed = row == 0 ? model.setHeader(column: column, text: value)
             : model.setCell(row: row - 1, column: column, text: value)
         if changed { onChange?(model.serialized()) }
@@ -72,6 +71,10 @@ final class TableCellEditor: NSObject, NSTextViewDelegate {
 
 @MainActor
 final class TableCellTextView: NSTextView {
+    fileprivate static func normalizedCellText(_ value: String) -> String {
+        value.replacingOccurrences(of: "\r\n", with: " ")
+            .replacingOccurrences(of: "\n", with: " ").replacingOccurrences(of: "\r", with: " ")
+    }
     weak var documentView: EditorTextView?
     var onFinish: ((Int) -> Void)?
     var onCommit: (() -> Void)?
@@ -101,6 +104,6 @@ final class TableCellTextView: NSTextView {
 
     override func paste(_ sender: Any?) {
         guard let string = NSPasteboard.general.string(forType: .string) else { return }
-        insertText(string.replacingOccurrences(of: "\r\n", with: " ").replacingOccurrences(of: "\n", with: " ").replacingOccurrences(of: "\r", with: " "), replacementRange: selectedRange())
+        insertText(Self.normalizedCellText(string), replacementRange: selectedRange())
     }
 }

@@ -84,7 +84,7 @@ import Testing
     // empty task item, so keep it as source instead of inferring one by regex.
     #expect(analysis.listItems[3].checkbox == nil)
     let projection = MarkdownProjection(analysis:analysis,selection:NSRange(location:(source as NSString).length,length:0))
-    #expect(projection.attachments.filter { if case .task = $0 { return true }; return false }.count == 2)
+    #expect(projection.segments.filter { if case .attachment(.task) = $0.kind { return true }; return false }.count == 2)
 }
 
 @Test func manyMarkdownSpansMapSelectionAcrossSourceCorrectly() {
@@ -130,7 +130,7 @@ import Testing
     let analysis = MarkdownAnalysis(source:source)
     let projection = MarkdownProjection(analysis:analysis,selection:NSRange(location:(source as NSString).range(of:"paragraph").location,length:0))
     #expect(projection.string.hasPrefix("\u{FFFC}"))
-    #expect(projection.attachments.contains(.thematicBreak))
+    #expect(projection.segments.contains { $0.kind == .attachment(.thematicBreak) })
 }
 
 @Test func forcedTableRemainsAttachedDuringCellSelectionButRevealAllWins() {
@@ -186,7 +186,7 @@ import Testing
     let analysis = MarkdownAnalysis(source: source)
     for selection in [NSRange(location: 0, length: 0), NSRange(location: 0, length: source.utf16.count)] {
         let projection = MarkdownProjection(analysis: analysis, selection: selection, explicitBlockEditing: true)
-        #expect(projection.attachments.count == 3)
+        #expect(projection.segments.filter { if case .attachment = $0.kind { return true }; return false }.count == 3)
         #expect(!projection.string.contains("```"))
         #expect(!projection.string.contains("| --- |"))
         #expect(!projection.string.contains("!["))
@@ -202,7 +202,7 @@ import Testing
     let projection = MarkdownProjection(analysis: analysis, selection: NSRange(location: source.utf16.count, length: 0), explicitBlockEditing: true, editingBlockRange: range)
     #expect(projection.string.contains("**one**"))
     #expect(projection.string.contains("`two`"))
-    #expect(projection.attachments.count == 2)
+    #expect(projection.segments.filter { if case .attachment = $0.kind { return true }; return false }.count == 2)
     let display = try #require(projection.displayRange(forSourceRange: range))
     #expect((projection.string as NSString).substring(with: display) == (source as NSString).substring(with: range))
 }
@@ -212,5 +212,148 @@ import Testing
     let range = NSRange(location: 0, length: source.utf16.count)
     let projection = MarkdownProjection(analysis: MarkdownAnalysis(source: source), selection: NSRange(location: 0, length: 0), explicitBlockEditing: true, editingBlockRange: range)
     #expect(projection.string == source)
-    #expect(projection.attachments.isEmpty)
+    #expect(!projection.segments.contains { if case .attachment = $0.kind { return true }; return false })
+}
+
+@Test func revealingBlockIDsIncludeOnlyBlocksTouchingSyntaxMarkers() throws {
+    let source = """
+        Plain paragraph.
+
+        Another plain paragraph 🙂.
+
+        A **bold** paragraph.
+
+        An *emphasized* paragraph.
+
+        An `inline code` paragraph.
+
+        A [link](u) paragraph.
+
+        # Heading
+
+        > Quote
+
+        ```swift
+        let value = 1
+        ```
+
+        ---
+        """
+    let analysis = MarkdownAnalysis(source: source)
+    let markers = analysis.spans.filter { $0.kind == .syntaxMarker }.map(\.range)
+    let expected = Set(analysis.blocks.filter { block in
+        markers.contains { NSIntersectionRange(block.range, $0).length > 0 || block.range == $0 }
+    }.map(\.id))
+    #expect(analysis.revealingBlockIDs == expected)
+
+    for text in ["Plain paragraph.", "Another plain paragraph 🙂."] {
+        let range = (source as NSString).range(of: text)
+        let block = try #require(analysis.blocks.first { $0.kind == .paragraph && $0.range == range })
+        #expect(!analysis.revealingBlockIDs.contains(block.id))
+    }
+    for text in ["A **bold** paragraph.", "An *emphasized* paragraph.", "An `inline code` paragraph.", "A [link](u) paragraph."] {
+        let range = (source as NSString).range(of: text)
+        let block = try #require(analysis.blocks.first { $0.kind == .paragraph && $0.range == range })
+        #expect(analysis.revealingBlockIDs.contains(block.id))
+    }
+    for kind: MarkdownBlock.Kind in [.heading, .quote, .code, .thematicBreak] {
+        let block = try #require(analysis.blocks.first { $0.kind == kind })
+        #expect(analysis.revealingBlockIDs.contains(block.id))
+    }
+    #expect(MarkdownAnalysis(source: "").revealingBlockIDs.isEmpty)
+    let plain = MarkdownAnalysis(source: (0..<1200).map { "Plain paragraph \($0)." }.joined(separator: "\n\n"))
+    #expect(plain.blocks.count == 1200)
+    #expect(plain.revealingBlockIDs.isEmpty)
+}
+
+@Test(arguments: [false, true])
+func equalActivitySignaturesProduceIdenticalProjections(explicitBlockEditing: Bool) throws {
+    let source = (0..<3).map { index in
+        """
+        Plain paragraph \(index) with Unicode 🙂 and e\u{301}.
+
+        # Heading \(index)
+
+        Text **bold *nested emphasis***, ~~struck~~, `code`, and [link](https://example.test/\(index)).
+
+        > Quoted **words**
+        > and another line.
+
+        - List item \(index)
+          1. Nested item
+        - [ ] Open task
+        - [x] Completed task
+
+        | Name | Value |
+        | --- | --- |
+        | **row** | `cell` |
+
+        ![image \(index)](image-\(index).png)
+
+        ```swift
+        let value = \(index)
+        ```
+
+        ---
+
+        Final plain paragraph \(index).
+        """
+    }.joined(separator: "\n\n") + "\n"
+    let analysis = MarkdownAnalysis(source: source)
+    let length = source.utf16.count
+    #expect(length >= 500)
+    #expect(!analysis.images.isEmpty && !analysis.tables.isEmpty && !analysis.codeBlocks.isEmpty)
+    #expect(analysis.listItems.contains { $0.checkboxRange != nil })
+    #expect(!analysis.thematicBreaks.isEmpty)
+
+    let firstCaret = NSRange(location: (source as NSString).range(of: "Plain paragraph 0").location, length: 0)
+    let secondCaret = NSRange(location: (source as NSString).range(of: "Plain paragraph 1").location, length: 0)
+    let firstParagraph = try #require(analysis.blocks.first { $0.kind == .paragraph && $0.range.location == firstCaret.location })
+    let secondParagraph = try #require(analysis.blocks.first { $0.kind == .paragraph && $0.range.location == secondCaret.location })
+    #expect(firstParagraph.id != secondParagraph.id)
+    #expect(ProjectionActivitySignature(analysis, selection: firstCaret) == ProjectionActivitySignature(analysis, selection: secondCaret))
+
+    // Visit every UTF-16 caret offset, including syntax endpoints and Unicode interiors.
+    var selections = (0...length).map { NSRange(location: $0, length: 0) }
+    for location in stride(from: 0, to: length, by: 17) {
+        for count in [1, 19, 97] {
+            selections.append(NSRange(location: location, length: min(count, length - location)))
+        }
+    }
+    var groups: [ProjectionActivitySignature: (selection: NSRange, string: String, segments: [MarkdownProjectionSegment])] = [:]
+    var comparisons = 0
+    for selection in selections {
+        let signature = ProjectionActivitySignature(analysis, selection: selection)
+        let projection = MarkdownProjection(analysis: analysis, selection: selection, explicitBlockEditing: explicitBlockEditing)
+        if let previous = groups[signature] {
+            #expect(projection.string == previous.string, "Selections \(previous.selection) and \(selection)")
+            #expect(projection.segments == previous.segments, "Selections \(previous.selection) and \(selection)")
+            comparisons += 1
+        } else {
+            groups[signature] = (selection, projection.string, projection.segments)
+        }
+    }
+    #expect(comparisons >= 500)
+}
+
+private struct ProjectionActivitySignature: Hashable {
+    let blocks: Set<Int>
+    let images: Set<Int>
+    let tables: Set<Int>
+    let tasks: Set<Int>
+    let thematicBreaks: Set<Int>
+    let listItems: Set<Int>
+
+    init(_ analysis: MarkdownAnalysis, selection: NSRange) {
+        func active(_ range: NSRange) -> Bool {
+            if selection.length > 0 { return NSIntersectionRange(range, selection).length > 0 }
+            return selection.location >= range.location && selection.location <= NSMaxRange(range)
+        }
+        blocks = Set(analysis.blocks.filter { active($0.range) }.map(\.id)).intersection(analysis.revealingBlockIDs)
+        images = Set(analysis.images.indices.filter { active(analysis.images[$0].range) })
+        tables = Set(analysis.tables.indices.filter { active(analysis.tables[$0].range) })
+        tasks = Set(analysis.listItems.filter { $0.checkboxRange != nil && active($0.range) }.map(\.id))
+        thematicBreaks = Set(analysis.thematicBreaks.indices.filter { active(analysis.thematicBreaks[$0]) })
+        listItems = Set(analysis.listItems.filter { active($0.range) }.map(\.id))
+    }
 }

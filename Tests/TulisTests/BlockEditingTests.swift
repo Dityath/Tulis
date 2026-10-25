@@ -370,7 +370,7 @@ struct BlockEditingTests {
     @Test func copyButtonCopiesOnlyCodeBody() throws {
         let preview = MarkdownBlockPreview(content: .code("let n = 1\n", language: "swift"), onEdit: {})
         let toolbar = EditorBlockToolbar(preview: preview)
-        let copy = try #require(toolbar.subviews.compactMap { $0 as? NSButton }.first { $0.title == "Salin" })
+        let copy = try #require(toolbar.subviews.compactMap { $0 as? NSButton }.first { $0.title == "Copy" })
         copy.performClick(nil)
         #expect(NSPasteboard.general.string(forType: .string) == "let n = 1\n")
     }

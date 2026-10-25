@@ -1,48 +1,50 @@
-# Arsitektur editor
+# Editor architecture
 
-Tulis adalah aplikasi dokumen SwiftUI dengan editor AppKit TextKit 2. `TulisCore`
-menangani analisis Markdown, pemetaan rentang, operasi edit, tabel, aset, dan encoding.
-`Sources/Tulis` menangani dokumen, tampilan, interaksi native, dan menu.
+Tulis is a SwiftUI document app with an AppKit TextKit 2 editor. `TulisCore`
+handles Markdown analysis, range mapping, edit operations, tables, assets, and encoding.
+`Sources/Tulis` handles documents, views, native interactions, and menus.
 
-## Sumber dan tampilan
+## Source and presentation
 
-String Markdown adalah sumber kebenaran. `MarkdownAnalysis` memakai swift-markdown;
-`MarkdownProjection` memetakan rentang UTF-16 sumber ke tampilan. Sintaks inline
-tersembunyi di luar seleksi. Attachment merupakan tampilan, bukan isi dokumen.
+The Markdown string is the source of truth. `MarkdownAnalysis` uses swift-markdown;
+`MarkdownProjection` maps source UTF-16 ranges to the presentation. Inline syntax
+is hidden outside the selection. Attachments are presentation, not document content.
 
-`EditorPresentation` membentuk attributed text. `TextStorageDiff` menerapkan perubahan
-lokal dan mempertahankan attachment yang tidak berubah. `ScrollAnchor` mengompensasi
-perubahan layout. Parsing/proyeksi dokumen masih menyeluruh saat edit; angka performa
-historis dan metode pengukuran ada di [baseline](perf-baseline.md).
+`EditorPresentation` builds attributed text. `TextStorageDiff` applies local changes
+and preserves unchanged attachments. `ScrollAnchor` compensates for layout changes.
+Document parsing/projection still runs in full during edits; historical performance
+numbers and measurement methods are in the [baseline](perf-baseline.md).
 
-## Blok dan sel tabel
+## Blocks and table cells
 
-Tabel, gambar, dan kode dirender melalui attachment dengan kontrol overlay pada
-`EditorTextView`. Ikon Markdown membuka sumber blok secara eksplisit; Selesai kembali
-ke preview. Mode edit tetap terbuka ketika sintaks sementara tidak valid.
+Tables, images, and code render through attachments with overlay controls in
+`EditorTextView`. The Markdown icon explicitly opens the block source; Done returns
+to the preview. Edit mode stays open when the syntax is temporarily invalid.
 
-Klik sel tabel membuka satu `TableCellEditor` native di atas sel. Perubahan yang telah
-dikomit IME langsung memperbarui rentang tabel di sumber dan binding dokumen; render
-penuh ditunda selama sesi sel. Satu sesi mencatat satu Undo sumber. Tab/Shift+Tab
-berpindah sel, sementara perubahan struktur tabel dilakukan lewat Markdown.
+Clicking a table cell opens a native `TableCellEditor` over the cell. IME-committed
+changes immediately update the table range in the source and document binding; full
+rendering is deferred during the cell session. Each session records one source Undo.
+Tab/Shift+Tab moves between cells, while structural table changes are made in Markdown.
 
-`TableCellTextView` meneruskan aksi Undo/Redo ke dokumen tanpa membuat riwayat Undo
-native kedua. Rentang dan revisi sumber dijaga saat sesi berakhir atau blok berpindah.
+`TableCellTextView` forwards Undo/Redo actions to the document without creating a
+second native Undo history. Source ranges and revisions are preserved when a session
+ends or the block changes.
 
-## Dokumen dan input
+## Documents and input
 
-`MarkdownDocument` adalah `FileDocument`: save menulis snapshot nilai, sehingga edit
-sel harus dipublikasikan saat mengetik, sebelum save/autosave mengambil snapshot.
-`TextFileEncoding` mempertahankan encoding/BOM; teks yang tidak dapat ditulis dalam
-encoding asal disimpan sebagai UTF-8. Dokumen baru memakai UTF-8 tanpa BOM.
+`MarkdownDocument` is a `FileDocument`: saving writes a value snapshot, so cell edits
+must be published while typing, before save/autosave takes the snapshot.
+`TextFileEncoding` preserves encoding/BOM; text that cannot be written in the original
+encoding is saved as UTF-8. New documents use UTF-8 without a BOM.
 
-Komposisi IME menunda proyeksi dan menolak mutasi sumber dari perintah lain. Penggantian
-sumber eksternal membatalkan komposisi sebelum merender sumber baru. Impor gambar lokal
-menyalin aset ke folder pendamping dokumen; Undo menghapus referensi, bukan file aset.
+IME composition defers projection and rejects source mutations from other commands.
+External source replacement cancels composition before rendering the new source.
+Local image import copies the asset to the document's companion folder; Undo removes
+the reference, not the asset file.
 
-## Verifikasi
+## Verification
 
-Jalankan `scripts/test.sh` untuk suite core dan native, `scripts/perf.sh` untuk pengukuran
-performa terisolasi, dan `scripts/bundle.sh` untuk aplikasi terpaket. Tes memakai
-harness AppKit; hasilnya tidak menggantikan [pengujian manual](priority-1-verification.md)
-untuk save, close, autosave, input IME nyata, dan perpindahan aplikasi.
+Run `scripts/test.sh` for the core and native suites, `scripts/perf.sh` for isolated
+performance measurements, and `scripts/bundle.sh` for the packaged app. Tests use an
+AppKit harness; their results do not replace [manual testing](priority-1-verification.md)
+for save, close, autosave, real IME input, and app switching.

@@ -83,54 +83,19 @@ enum EditorTheme {
         ]
     }
 
-    /// Applies styling for ordinary source text. Projected renderers should map spans
-    /// through `MarkdownProjection` before calling this so hidden delimiters stay hidden.
-    static func apply(_ spans: [MarkdownSpan], to storage: NSTextStorage) {
-        let whole = NSRange(location: 0, length: storage.length)
-        storage.setAttributes(baseAttributes, range: whole)
-
-        for span in spans where span.kind != .syntaxMarker {
-            guard NSMaxRange(span.range) <= storage.length else { continue }
-            switch span.kind {
-            case .heading(let level):
-                storage.addAttributes([
-                    .font: headingFont(level: level),
-                    .paragraphStyle: headingParagraph(level: level),
-                ], range: span.range)
-            case .strong:
-                convertFonts(in: storage, range: span.range) { NSFontManager.shared.convert($0, toHaveTrait: .boldFontMask) }
-            case .emphasis:
-                convertFonts(in: storage, range: span.range) { NSFontManager.shared.convert($0, toHaveTrait: .italicFontMask) }
-            case .strikethrough:
-                storage.addAttribute(.strikethroughStyle, value: NSUnderlineStyle.single.rawValue, range: span.range)
-            case .inlineCode:
-                convertFonts(in: storage, range: span.range) { _ in codeFont }
-            case .codeBlock:
-                storage.addAttributes([
-                    .font: codeFont,
-                    .paragraphStyle: codeParagraph,
-                ], range: span.range)
-            case .link:
-                storage.addAttribute(.foregroundColor, value: NSColor.linkColor, range: span.range)
-            case .blockQuote:
-                storage.addAttributes([
-                    .foregroundColor: quoteTextColor,
-                    .paragraphStyle: quoteParagraph,
-                ], range: span.range)
-            case .syntaxMarker:
-                break
-            }
-        }
-
-        for span in spans where span.kind == .syntaxMarker && NSMaxRange(span.range) <= storage.length {
-            storage.addAttribute(.foregroundColor, value: syntaxMarkerColor, range: span.range)
-        }
+    static var codeBlockAttributes: [NSAttributedString.Key: Any] {
+        [.font: codeFont, .foregroundColor: NSColor.labelColor, .paragraphStyle: codeParagraph]
     }
 
-    private static func convertFonts(in storage: NSTextStorage, range: NSRange, _ transform: (NSFont) -> NSFont) {
-        storage.enumerateAttribute(.font, in: range) { value, subrange, _ in
-            let font = value as? NSFont ?? bodyFont
-            storage.addAttribute(.font, value: transform(font), range: subrange)
+    static func codeTokenColor(_ kind: CodeToken.Kind) -> NSColor {
+        switch kind {
+        case .keyword: .systemPurple
+        case .string: .systemRed
+        case .comment, .operator: .secondaryLabelColor
+        case .number: .systemOrange
+        case .type: .systemTeal
+        case .function: .systemBlue
+        case .property: .systemIndigo
         }
     }
 }

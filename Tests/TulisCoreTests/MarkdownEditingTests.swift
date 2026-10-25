@@ -152,3 +152,24 @@ private func applied(_ transaction: EditTransaction?, to source: String) -> (Str
     #expect(MarkdownEditing.command(.newline, source: fenced, selection: selection) == nil)
     #expect(MarkdownEditing.command(.toggleTask, source: "prose - [ ] task", selection: NSRange(location: 10, length: 0)) == nil)
 }
+
+@Test func structuralCommandsMatchWithCachedAnalysis() {
+    let cases: [(MarkdownCommand, String, NSRange)] = [
+        (.newline, "- item", NSRange(location: 3, length: 0)),
+        (.newline, "1. first\n2. second\n3. third", NSRange(location: 8, length: 0)),
+        (.newline, "- parent\n  - child\n    - ", NSRange(location: 26, length: 0)),
+        (.newline, "- [x] task\r\n- next", NSRange(location: 5, length: 0)),
+        (.newline, "- ", NSRange(location: 2, length: 0)),
+        (.newline, "- item\n", NSRange(location: 7, length: 0)),
+        (.indent, "- one\n- two\n- three", NSRange(location: 0, length: 10)),
+        (.outdent, "  - one\n  - two\nheading", NSRange(location: 2, length: 10)),
+        (.heading(2), "one\ntwo\nthree", NSRange(location: 0, length: 13)),
+        (.toggleTask, "- [ ] task", NSRange(location: 3, length: 0))
+    ]
+
+    for (command, source, selection) in cases {
+        let cached = MarkdownAnalysis(source: source)
+        #expect(MarkdownEditing.command(command, source: source, selection: selection)
+                == MarkdownEditing.command(command, source: source, selection: selection, analysis: cached))
+    }
+}

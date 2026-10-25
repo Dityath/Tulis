@@ -2,17 +2,15 @@ import AppKit
 import TulisCore
 
 @MainActor
-final class MarkdownTableAttachment: NSTextAttachment {
+final class MarkdownTableAttachment: MarkdownPreviewAttachment {
     let session: MarkdownTableSession
-    let preview: MarkdownBlockPreview
     var sourceRange: NSRange { session.sourceRange }
     var table: MarkdownTable { session.table }
 
     init(session: MarkdownTableSession) {
         self.session = session
-        preview = MarkdownBlockPreview(content: .table(session.table), onEdit: {})
-        super.init(data: nil, ofType: nil)
-        allowsTextAttachmentView = false
+        let preview = MarkdownBlockPreview(content: .table(session.table), onEdit: {})
+        super.init(preview: preview)
         bounds = CGRect(x: 0, y: 0, width: 680, height: preview.height(width: 680))
         image = preview.fallbackImage(width: 680)
     }
@@ -21,18 +19,6 @@ final class MarkdownTableAttachment: NSTextAttachment {
     func makeHostView() -> NSView { preview.makeView(width: bounds.width) }
     func replace(with updated: MarkdownTable) { session.commit(updated) }
 
-    override func attachmentBounds(for attributes: [NSAttributedString.Key: Any], location: NSTextLocation, textContainer: NSTextContainer?, proposedLineFragment: CGRect, position: CGPoint) -> CGRect {
-        let width = max(1, min(textContainer?.size.width ?? 680, proposedLineFragment.width))
-        let reference = BlockMainThreadReference(self)
-        return MainActor.assumeIsolated {
-            CGRect(x: 0, y: 0, width: width, height: reference.value?.preview.height(width: width) ?? 32)
-        }
-    }
-
-    override func image(forBounds imageBounds: CGRect, textContainer: NSTextContainer?, characterIndex charIndex: Int) -> NSImage? {
-        let reference = BlockMainThreadReference(self)
-        return MainActor.assumeIsolated { reference.value?.preview.fallbackImage(width: max(1, imageBounds.width)) }
-    }
 }
 
 /// Ordinal identity and the latest source range survive edits above the table.

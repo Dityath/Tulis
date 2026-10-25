@@ -1,13 +1,13 @@
-# Dokumentasi Tulis
+# Tulis documentation
 
-- [Panduan aplikasi dan build](../README.md): fitur tersedia, shortcut, dan cara menjalankan.
-- [Arsitektur editor](architecture.md): sumber Markdown, proyeksi, edit blok, penyimpanan, dan Undo.
-- [Pekerjaan tersisa](feature-gaps.md): hanya fitur dan perbaikan yang masih terbuka.
-- [Verifikasi manual](priority-1-verification.md): checklist aplikasi native, save/autosave, IME, dan tampilan.
-- [Fixture pengujian](fixtures/priority-1.md): contoh Markdown dengan gambar lokal.
-- [Baseline performa](perf-baseline.md): pengukuran historis, metode, dan batas bukti.
-- [Studi Typora](typora-architecture-study.md): referensi riset, bukan deskripsi implementasi Tulis.
-- [Aset ikon](../Support/Icons/README.md): sumber gambar, prompt, dan cara menghasilkan ukuran distribusi.
+- [App and build guide](../README.md): available features, shortcuts, and how to run the app.
+- [Editor architecture](architecture.md): Markdown source, projection, block editing, saving, and Undo.
+- [Remaining work](feature-gaps.md): only open features and fixes.
+- [Manual verification](priority-1-verification.md): checklist for the native app, save/autosave, IME, and appearance.
+- [Test fixture](fixtures/priority-1.md): Markdown examples with a local image.
+- [Performance baseline](perf-baseline.md): historical measurements, methods, and evidence limits.
+- [Typora study](typora-architecture-study.md): research reference, not a description of Tulis implementation.
+- [Icon assets](../Support/Icons/README.md): image source, prompt, and instructions for generating distribution sizes.
 
-Brief implementasi yang sudah selesai atau digantikan telah dihapus. Riwayatnya tetap
-tersedia melalui Git; pekerjaan baru mengacu pada kode dan backlog saat ini.
+Completed or superseded implementation briefs have been removed. Their history remains
+available in Git; new work refers to the current code and backlog.

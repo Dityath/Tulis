@@ -19,6 +19,7 @@ protocol EditorTextViewHandler: AnyObject {
     func beginTableCellEditing(_ range: NSRange) -> Bool
     func publishTableCell(_ replacement: String)
     func finishTableCellEditing()
+    func perform(_ command: MarkdownCommand)
 }
 
 extension EditorTextViewHandler {
@@ -26,6 +27,7 @@ extension EditorTextViewHandler {
     func beginTableCellEditing(_ range: NSRange) -> Bool { false }
     func publishTableCell(_ replacement: String) {}
     func finishTableCellEditing() {}
+    func perform(_ command: MarkdownCommand) {}
 }
 
 /// Native TextKit 2 responder. It delegates mutations so attributed projection text
@@ -137,10 +139,10 @@ final class EditorTextView: NSTextView {
     private var blockEditingLocation: Int?
     private var onFinishBlockEditing: (() -> Void)?
     private lazy var finishBlockButton: NSButton = {
-        let button = NSButton(title: "Selesai", target: self, action: #selector(finishBlockEditing))
+        let button = NSButton(title: "Done", target: self, action: #selector(finishBlockEditing))
         button.bezelStyle = .rounded
         button.controlSize = .small
-        button.setAccessibilityLabel("Selesai mengedit Markdown")
+        button.setAccessibilityLabel("Finish editing Markdown")
         addSubview(button)
         return button
     }()
@@ -156,6 +158,10 @@ final class EditorTextView: NSTextView {
 
     override func layout() {
         super.layout()
+        repositionBlockControls()
+    }
+
+    func repositionBlockControls() {
         layoutBlockControls()
         guard let offset = blockEditingLocation, let manager = textLayoutManager,
               let content = manager.textContentManager,
@@ -441,7 +447,7 @@ final class EditorTextView: NSTextView {
 
     private func send(_ command: MarkdownCommand) {
         // The command selectors are dispatched through the same native responder path.
-        if let target = handler as? MarkdownEditor.Coordinator { target.perform(command) }
+        handler?.perform(command)
     }
 
     /// Intercept only drags from other sources carrying image files or image data and no plain text.
@@ -522,16 +528,16 @@ final class EditorBlockToolbar: NSView {
         editButton.controlSize = .small
         editButton.toolTip = "Edit Markdown"
         editButton.onFocus = { [weak self] focused in self?.keyboardFocused = focused; self?.updateVisibility() }
-        editButton.setAccessibilityLabel("Edit \(preview.title) sebagai Markdown")
+        editButton.setAccessibilityLabel("Edit \(preview.title) as Markdown")
         addSubview(editButton)
         if case .code = preview.content {
-            let button = NSButton(title: "Salin", target: self, action: #selector(copyCode))
-            button.image = NSImage(systemSymbolName: "doc.on.doc", accessibilityDescription: "Salin kode")
+            let button = NSButton(title: "Copy", target: self, action: #selector(copyCode))
+            button.image = NSImage(systemSymbolName: "doc.on.doc", accessibilityDescription: "Copy code")
             button.imagePosition = .imageOnly
             button.isBordered = false
-            button.toolTip = "Salin kode"
+            button.toolTip = "Copy code"
             button.controlSize = .small
-            button.setAccessibilityLabel("Salin kode")
+            button.setAccessibilityLabel("Copy code")
             addSubview(button)
             copyButton = button
         }
@@ -582,11 +588,11 @@ final class EditorBlockToolbar: NSView {
         guard case .code(let source, _) = preview.content else { return }
         NSPasteboard.general.clearContents()
         NSPasteboard.general.setString(source, forType: .string)
-        copyButton?.image = NSImage(systemSymbolName: "checkmark", accessibilityDescription: "Disalin")
-        copyButton?.setAccessibilityLabel("Disalin")
+        copyButton?.image = NSImage(systemSymbolName: "checkmark", accessibilityDescription: "Copied")
+        copyButton?.setAccessibilityLabel("Copied")
         DispatchQueue.main.asyncAfter(deadline: .now() + 1.5) { [weak self] in
-            self?.copyButton?.image = NSImage(systemSymbolName: "doc.on.doc", accessibilityDescription: "Salin kode")
-            self?.copyButton?.setAccessibilityLabel("Salin kode")
+            self?.copyButton?.image = NSImage(systemSymbolName: "doc.on.doc", accessibilityDescription: "Copy code")
+            self?.copyButton?.setAccessibilityLabel("Copy code")
         }
     }
 }

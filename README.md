@@ -43,12 +43,12 @@ open build/Tulis.app
   insertion in an unsaved document asks you to save first; remote images are not fetched.
   Undo removes the reference but keeps the copied asset.
 - Tables, images, and code blocks stay rendered until the Markdown icon at their top right is clicked.
-  The icon appears on hover or keyboard focus. Edit their Markdown directly, then choose **Selesai** to return to the preview.
-  Changes reach the document as you type, including before Selesai; Undo/Redo uses the editor.
+  The icon appears on hover or keyboard focus. Edit their Markdown directly, then choose **Done** to return to the preview.
+  Changes reach the document as you type, including before Done; Undo/Redo uses the editor.
 - Click a table cell to edit it directly; Tab / Shift+Tab move between cells. Cell edits reach
   the document before leaving the cell, and each cell session has one document Undo step.
 - Tables wrap cell text and render inline formatting. Code blocks show their language and
-  a copy icon. Unavailable images keep an editable placeholder.
+  a **Copy** icon. Unavailable images keep an editable placeholder.
 - Auto-pairing for supported Markdown delimiters and brackets
 - Light / dark mode via system colors
 

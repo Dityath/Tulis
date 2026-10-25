@@ -5,8 +5,14 @@ public struct MarkdownBlock: Equatable, Sendable, Identifiable {
     public let id: Int
     public let range: NSRange
     public let kind: Kind
-    public enum Kind: Equatable, Sendable { case heading, emphasis, strong, link, inlineCode, code, quote, list, table, paragraph, thematicBreak }
-    public init(id: Int, range: NSRange, kind: Kind) { self.id = id; self.range = range; self.kind = kind }
+    public enum Kind: Equatable, Sendable {
+        case heading, emphasis, strong, link, inlineCode, code, quote, list, table, paragraph, thematicBreak
+    }
+    public init(id: Int, range: NSRange, kind: Kind) {
+        self.id = id
+        self.range = range
+        self.kind = kind
+    }
 }
 
 public struct MarkdownListItem: Equatable, Sendable, Identifiable {
@@ -18,13 +24,35 @@ public struct MarkdownListItem: Equatable, Sendable, Identifiable {
     public let checkboxRange: NSRange?
     public let checkbox: Checkbox?
     public let marker: String
-    public init(id: Int, range: NSRange, markerRange: NSRange, depth: Int, checkboxRange: NSRange?, checkbox: Checkbox?, marker: String) {
-        self.id=id; self.range=range; self.markerRange=markerRange; self.depth=depth; self.checkboxRange=checkboxRange; self.checkbox=checkbox; self.marker=marker
+    public init(
+        id: Int,
+        range: NSRange,
+        markerRange: NSRange,
+        depth: Int,
+        checkboxRange: NSRange?,
+        checkbox: Checkbox?,
+        marker: String
+    ) {
+        self.id = id
+        self.range = range
+        self.markerRange = markerRange
+        self.depth = depth
+        self.checkboxRange = checkboxRange
+        self.checkbox = checkbox
+        self.marker = marker
     }
 }
 
-public struct MarkdownCodeBlock: Equatable, Sendable { public let range: NSRange; public let contentRange: NSRange; public let language: String? }
-public struct MarkdownImage: Equatable, Sendable { public let range: NSRange; public let destination: String; public let alt: String }
+public struct MarkdownCodeBlock: Equatable, Sendable {
+    public let range: NSRange
+    public let contentRange: NSRange
+    public let language: String?
+}
+public struct MarkdownImage: Equatable, Sendable {
+    public let range: NSRange
+    public let destination: String
+    public let alt: String
+}
 public struct MarkdownTableInfo: Equatable, Sendable { public let range: NSRange }
 
 /// Parsed metadata over canonical Markdown. Every range uses UTF-16 offsets.
@@ -32,6 +60,8 @@ public struct MarkdownAnalysis: Sendable {
     public let source: String
     public let spans: [MarkdownSpan]
     public let blocks: [MarkdownBlock]
+    /// Ids of `blocks` whose activation can reveal hidden syntax in a projection.
+    public let revealingBlockIDs: Set<Int>
     public let listItems: [MarkdownListItem]
     public let codeBlocks: [MarkdownCodeBlock]
     public let images: [MarkdownImage]
@@ -64,31 +94,48 @@ public struct MarkdownAnalysis: Sendable {
         var collector = AnalysisCollector(locator: locator)
         collector.visit(document)
         var items: [MarkdownListItem] = []
-        let listEntries = collector.listEntries.filter { $0.range != nil }.sorted { $0.range!.location < $1.range!.location }
+        let listEntries = collector.listEntries.compactMap { entry -> (range: NSRange, checkbox: Checkbox?)? in
+            guard let range = entry.range else { return nil }
+            return (range, entry.checkbox)
+        }.sorted { $0.range.location < $1.range.location }
         let codeRanges = collector.codeRanges.compactMap(\.range).sorted { $0.location < $1.location }
-        var listIndex = 0, codeIndex = 0, activeListEnd = 0, activeCodeEnd = 0
+        var listIndex = 0
+        var codeIndex = 0
+        var activeListEnd = 0
+        var activeCodeEnd = 0
         var lineStart = 0
         var indentStack: [Int] = []
         while lineStart < ns.length {
             let line = ns.lineRange(for: NSRange(location: lineStart, length: 0))
-            var astEntryForLine: AnalysisCollector.LocatedList?
-            while listIndex < listEntries.count, listEntries[listIndex].range!.location < NSMaxRange(line) {
-                if listEntries[listIndex].range!.location >= line.location, astEntryForLine == nil { astEntryForLine = listEntries[listIndex] }
-                activeListEnd = max(activeListEnd, NSMaxRange(listEntries[listIndex].range!)); listIndex += 1
+            var astEntryForLine: (range: NSRange, checkbox: Checkbox?)?
+            while listIndex < listEntries.count, listEntries[listIndex].range.location < NSMaxRange(line) {
+                if listEntries[listIndex].range.location >= line.location, astEntryForLine == nil {
+                    astEntryForLine = listEntries[listIndex]
+                }
+                activeListEnd = max(activeListEnd, NSMaxRange(listEntries[listIndex].range))
+                listIndex += 1
             }
             while codeIndex < codeRanges.count, codeRanges[codeIndex].location < NSMaxRange(line) {
-                activeCodeEnd = max(activeCodeEnd, NSMaxRange(codeRanges[codeIndex])); codeIndex += 1
+                activeCodeEnd = max(activeCodeEnd, NSMaxRange(codeRanges[codeIndex]))
+                codeIndex += 1
             }
             let hasListAncestor = activeListEnd > line.location
             let isCode = activeCodeEnd > line.location
-            guard hasListAncestor && !isCode else { lineStart = NSMaxRange(line); continue }
-            let bodyEnd = NSMaxRange(line) - (line.length > 0 && ns.substring(with: NSRange(location: NSMaxRange(line)-1, length: 1)) == "\n" ? 1 : 0)
-            let body = ns.substring(with: NSRange(location: line.location, length: max(0, bodyEnd-line.location)))
+            guard hasListAncestor && !isCode else {
+                lineStart = NSMaxRange(line)
+                continue
+            }
+            let bodyEnd = NSMaxRange(line)
+                - (line.length > 0 && ns.substring(with: NSRange(location: NSMaxRange(line) - 1, length: 1)) == "\n" ? 1 : 0)
+            let body = ns.substring(with: NSRange(location: line.location, length: max(0, bodyEnd - line.location)))
             let indentText = String(body.prefix(while: { $0 == " " || $0 == "\t" }))
             let indent = markdownIndentWidth(indentText)
             let rest = String(body.dropFirst(indentText.count))
             let restNS = rest as NSString
-            guard let markerMatch = MarkdownPatterns.firstMatch(MarkdownPatterns.listMarkerBare, in: rest) else { lineStart = NSMaxRange(line); continue }
+            guard let markerMatch = MarkdownPatterns.firstMatch(MarkdownPatterns.listMarkerBare, in: rest) else {
+                lineStart = NSMaxRange(line)
+                continue
+            }
             let markerText = restNS.substring(with: markerMatch).trimmingCharacters(in: .whitespaces)
             let indentLength = (indentText as NSString).length
             let markerStart = line.location + indentLength
@@ -104,12 +151,15 @@ public struct MarkdownAnalysis: Sendable {
                 return .unchecked
             }
             let itemRange = astEntryForLine?.range
-                ?? NSRange(location:line.location,length:NSMaxRange(line)-line.location)
+                ?? NSRange(location: line.location, length: NSMaxRange(line) - line.location)
             while let top = indentStack.last, top >= indent { indentStack.removeLast() }
             let depth = indentStack.count
             indentStack.append(indent)
-            let item = MarkdownListItem(id: items.count, range: itemRange, markerRange: markerRange, depth: depth, checkboxRange: checkboxRange, checkbox: checkbox, marker: markerText)
-            items.append(item); foundBlocks.append(MarkdownBlock(id: foundBlocks.count, range: itemRange, kind: .list))
+            let item = MarkdownListItem(
+                id: items.count, range: itemRange, markerRange: markerRange, depth: depth, checkboxRange: checkboxRange, checkbox: checkbox,
+                marker: markerText)
+            items.append(item)
+            foundBlocks.append(MarkdownBlock(id: foundBlocks.count, range: itemRange, kind: .list))
             lineStart = NSMaxRange(line)
         }
         let codes = collector.codeRanges.compactMap { entry -> MarkdownCodeBlock? in
@@ -123,12 +173,52 @@ public struct MarkdownAnalysis: Sendable {
         let tables = collector.tableRanges.compactMap { $0.range }.map { MarkdownTableInfo(range: $0) }
         for table in tables { foundBlocks.append(MarkdownBlock(id: foundBlocks.count, range: table.range, kind: .table)) }
         let thematicBreaks = collector.thematicBreakRanges.compactMap(\.range)
-        for range in thematicBreaks { foundBlocks.append(MarkdownBlock(id:foundBlocks.count, range:range, kind:.thematicBreak)) }
+        for range in thematicBreaks { foundBlocks.append(MarkdownBlock(id: foundBlocks.count, range: range, kind: .thematicBreak)) }
         for paragraph in collector.paragraphRanges.compactMap(\.range) {
             foundBlocks.append(MarkdownBlock(id: foundBlocks.count, range: paragraph, kind: .paragraph))
         }
-        listItems = items; codeBlocks = codes; images = imgs; self.tables = tables; self.thematicBreaks=thematicBreaks; blocks = foundBlocks
+        listItems = items
+        codeBlocks = codes
+        images = imgs
+        self.tables = tables
+        self.thematicBreaks = thematicBreaks
+        blocks = foundBlocks
+        revealingBlockIDs = blocksRevealingSyntax(foundBlocks, spans: parsed)
     }
+}
+
+private func blocksRevealingSyntax(_ blocks: [MarkdownBlock], spans: [MarkdownSpan]) -> Set<Int> {
+    let markers = spans.filter { $0.kind == .syntaxMarker }.map(\.range)
+    let exactMarkers = Set(markers)
+    var merged: [NSRange] = []
+    for range in markers.filter({ $0.length > 0 }).sorted(by: { $0.location < $1.location }) {
+        if let last = merged.last, range.location <= NSMaxRange(last) {
+            merged[merged.count - 1] = NSRange(
+                location: last.location,
+                length: max(NSMaxRange(last), NSMaxRange(range)) - last.location
+            )
+        } else {
+            merged.append(range)
+        }
+    }
+    // Disjoint marker intervals have monotone endpoints, including nested syntax.
+    return Set(
+        blocks.compactMap { block in
+            if exactMarkers.contains(block.range) { return block.id }
+            guard block.range.length > 0 else { return nil }
+            var low = 0
+            var high = merged.count
+            while low < high {
+                let mid = (low + high) / 2
+                if NSMaxRange(merged[mid]) <= block.range.location {
+                    low = mid + 1
+                } else {
+                    high = mid
+                }
+            }
+            return low < merged.count && merged[low].location < NSMaxRange(block.range) ? block.id : nil
+        }
+    )
 }
 
 /// Shared indentation metric: spaces count 1, tabs count 4 (CommonMark tab stop).
@@ -152,9 +242,19 @@ enum MarkdownPatterns {
 
 private struct AnalysisCollector: MarkupWalker {
     struct Located { let range: NSRange? }
-    struct LocatedCode { let range: NSRange?; let language: String? }
-    struct LocatedImage { let range: NSRange?; let destination: String?; let alt: String }
-    struct LocatedList { let range: NSRange?; let checkbox: Checkbox? }
+    struct LocatedCode {
+        let range: NSRange?
+        let language: String?
+    }
+    struct LocatedImage {
+        let range: NSRange?
+        let destination: String?
+        let alt: String
+    }
+    struct LocatedList {
+        let range: NSRange?
+        let checkbox: Checkbox?
+    }
     let locator: SourceLocator
     var codeRanges: [LocatedCode] = []
     var imageEntries: [LocatedImage] = []
@@ -164,7 +264,9 @@ private struct AnalysisCollector: MarkupWalker {
     var paragraphRanges: [Located] = []
 
     init(locator: SourceLocator) { self.locator = locator }
-    mutating func visitCodeBlock(_ node: Markdown.CodeBlock) { codeRanges.append(LocatedCode(range: node.range.flatMap(locator.range), language: node.language)) }
+    mutating func visitCodeBlock(_ node: Markdown.CodeBlock) {
+        codeRanges.append(LocatedCode(range: node.range.flatMap(locator.range), language: node.language))
+    }
     mutating func visitImage(_ node: Markdown.Image) {
         imageEntries.append(LocatedImage(range: node.range.flatMap(locator.range), destination: node.source, alt: node.plainText))
         descendInto(node)
@@ -174,7 +276,9 @@ private struct AnalysisCollector: MarkupWalker {
         descendInto(node)
     }
     mutating func visitTable(_ node: Markdown.Table) { tableRanges.append(Located(range: node.range.flatMap(locator.range))) }
-    mutating func visitThematicBreak(_ node: Markdown.ThematicBreak) { thematicBreakRanges.append(Located(range:node.range.flatMap(locator.range))) }
+    mutating func visitThematicBreak(_ node: Markdown.ThematicBreak) {
+        thematicBreakRanges.append(Located(range: node.range.flatMap(locator.range)))
+    }
     mutating func visitParagraph(_ node: Markdown.Paragraph) {
         paragraphRanges.append(Located(range: node.range.flatMap(locator.range)))
         descendInto(node)
@@ -182,33 +286,44 @@ private struct AnalysisCollector: MarkupWalker {
 }
 
 private func codeContentRange(_ range: NSRange, source: NSString) -> NSRange {
-    guard range.location >= 0, NSMaxRange(range) <= source.length, range.length > 0 else { return NSRange(location:max(0,range.location),length:0) }
-    func line(at location: Int) -> NSRange { source.lineRange(for: NSRange(location:location,length:0)) }
+    guard range.location >= 0, NSMaxRange(range) <= source.length, range.length > 0 else {
+        return NSRange(location: max(0, range.location), length: 0)
+    }
+    func line(at location: Int) -> NSRange { source.lineRange(for: NSRange(location: location, length: 0)) }
     let opening = line(at: range.location)
-    let openingText = source.substring(with:opening)
-    guard let fenceCharacter = openingText.first(where:{$0 == "`" || $0 == "~"}),
-          openingText.prefix(while:{$0 == " " || $0 == "\t"}).count <= 3 else { return range }
-    let fenceRun = openingText.drop(while:{$0 == " " || $0 == "\t"}).prefix(while:{$0 == fenceCharacter}).count
+    let openingText = source.substring(with: opening)
+    guard let fenceCharacter = openingText.first(where: { $0 == "`" || $0 == "~" }),
+        openingText.prefix(while: { $0 == " " || $0 == "\t" }).count <= 3
+    else { return range }
+    let fenceRun = openingText.drop(while: { $0 == " " || $0 == "\t" }).prefix(while: { $0 == fenceCharacter }).count
     guard fenceRun >= 3 else { return range }
     let openingEnd = min(NSMaxRange(opening), NSMaxRange(range))
     var bodyStart = openingEnd
-    if bodyStart > range.location, source.substring(with:NSRange(location:bodyStart-1,length:1)) == "\n" { }
-    else { bodyStart = range.location }
+    if bodyStart <= range.location || source.substring(with: NSRange(location: bodyStart - 1, length: 1)) != "\n" {
+        bodyStart = range.location
+    }
     var bodyEnd = NSMaxRange(range)
     if bodyStart < bodyEnd {
         var lastStart = bodyStart
         var cursor = bodyStart
         while cursor < bodyEnd {
-            let current = line(at:cursor)
-            if NSMaxRange(current) >= bodyEnd { lastStart = current.location; break }
+            let current = line(at: cursor)
+            if NSMaxRange(current) >= bodyEnd {
+                lastStart = current.location
+                break
+            }
             cursor = NSMaxRange(current)
         }
         if lastStart >= bodyStart {
-            let closeLine = NSRange(location:lastStart,length:bodyEnd-lastStart)
-            let closeText = source.substring(with:closeLine).trimmingCharacters(in:.whitespacesAndNewlines)
-            if closeText.prefix(while:{$0 == fenceCharacter}).count >= fenceRun && closeText.allSatisfy({$0 == fenceCharacter || $0 == " " || $0 == "\t"}) { bodyEnd = lastStart }
+            let closeLine = NSRange(location: lastStart, length: bodyEnd - lastStart)
+            let closeText = source.substring(with: closeLine).trimmingCharacters(in: .whitespacesAndNewlines)
+            if closeText.prefix(while: { $0 == fenceCharacter }).count >= fenceRun
+                && closeText.allSatisfy({ $0 == fenceCharacter || $0 == " " || $0 == "\t" })
+            {
+                bodyEnd = lastStart
+            }
         }
     }
     if bodyEnd < bodyStart { bodyEnd = bodyStart }
-    return NSRange(location:bodyStart,length:bodyEnd-bodyStart)
+    return NSRange(location: bodyStart, length: bodyEnd - bodyStart)
 }
