@@ -117,6 +117,32 @@ struct RenderKeyTests {
     }
 
     @Test func editsAfterSkippedRendersStillShowTheFreshProjection() {
+        let plainSource = "First plain paragraph\n\nSecond plain paragraph\n\nThird plain paragraph\n"
+        let h = RenderKeyHarness(plainSource)
+        let source = plainSource as NSString
+        let first = source.range(of: "First").location
+        let second = source.range(of: "Second").location
+        h.moveCaret(toSource: first + 2)
+        let key = h.coordinator.lastRenderKey
+        #expect(key != nil)
+
+        // Same plain paragraph, then a different plain paragraph: the key must not change,
+        // proving refresh() took the skip path.
+        h.moveCaret(toSource: first + 9)
+        #expect(h.coordinator.lastRenderKey == key, "moving within a plain paragraph must skip the render")
+        #expect(h.coordinator.sourceSelection == NSRange(location: first + 9, length: 0))
+        h.moveCaret(toSource: second + 3)
+        #expect(h.coordinator.lastRenderKey == key, "moving to another plain paragraph must skip the render")
+        #expect(h.coordinator.sourceSelection == NSRange(location: second + 3, length: 0))
+
+        h.view.insertText("x", replacementRange: NSRange(location: NSNotFound, length: 0))
+        let expected = source.replacingCharacters(in: NSRange(location: second + 3, length: 0), with: "x")
+        #expect(h.box.value == expected)
+        #expect(h.view.string == h.expectedDisplay)
+        #expect(h.coordinator.sourceSelection == NSRange(location: second + 4, length: 0))
+    }
+
+    @Test func editsAfterCaretMovesAcrossRichBlocksStillShowTheFreshProjection() {
         let h = RenderKeyHarness(Self.source)
         let source = Self.source as NSString
         h.moveCaret(toSource: source.range(of: "two").location + 1)

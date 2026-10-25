@@ -196,9 +196,12 @@ struct LargeDocumentPerformanceTests {
                                     "Far paragraph missing from the projection")
         for index in 0..<Self.caretMoveCount {
             let target = NSRange(location: farProse.location + (index * 11) % max(farProse.length, 1), length: 0)
+            // Resolved before the timed region so the check adds no measurement overhead.
+            let expectedSource = h.coordinator.projection.map { h.coordinator.sourceRange(forDisplayRange: target, projection: $0) }
             let start = DispatchTime.now().uptimeNanoseconds
             h.moveCaret(to: target)
             caretMoves.add(milliseconds: milliseconds(from: start, to: DispatchTime.now().uptimeNanoseconds))
+            #expect(expectedSource != nil && h.coordinator.sourceSelection == expectedSource, "Caret move \(index) must land on the requested source offset")
         }
 
         let footprintAfter = residentFootprintBytes()

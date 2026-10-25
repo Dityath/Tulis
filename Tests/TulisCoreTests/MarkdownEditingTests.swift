@@ -193,13 +193,15 @@ private func referenceLines(_ source: String, _ selection: NSRange) -> [Markdown
     if ns.length == 0 || ns.character(at: ns.length - 1) == 0x0A {
         all.append(.init(start: ns.length, end: ns.length, contentEnd: ns.length, text: ""))
     }
-    return all.filter {
-        if selection.length == 0 {
-            return ($0.start <= selection.location && selection.location < $0.end)
-                || (selection.location == $0.start && $0.start == $0.end)
-                || (selection.location == ns.length && $0.end == selection.location)
+    return all.filter { line -> Bool in
+        if selection.length != 0 {
+            return line.start < NSMaxRange(selection) && line.end > selection.location
         }
-        return $0.start < NSMaxRange(selection) && $0.end > selection.location
+        let location: Int = selection.location
+        let containsCaret: Bool = line.start <= location && location < line.end
+        let emptyLineAtCaret: Bool = location == line.start && line.start == line.end
+        let caretAtEnd: Bool = location == ns.length && line.end == location
+        return containsCaret || emptyLineAtCaret || caretAtEnd
     }
 }
 
@@ -241,4 +243,17 @@ private func referenceLines(_ source: String, _ selection: NSRange) -> [Markdown
     let withStale = applied(MarkdownEditing.command(.toggleTask, source: source, selection: NSRange(location: 0, length: 0), analysis: stale), to: source)
     #expect(direct?.0 == "- [ ] a\n")
     #expect(withStale?.0 == direct?.0)
+}
+
+@Test func canonicallyEquivalentStaleAnalysisIsIgnored() {
+    // Precomposed "é" (U+00E9) and decomposed "e\u{301}" are canonically equivalent, so Swift `==` treats
+    // them as equal, but their UTF-16 offsets differ by one. The stale analysis must not be reused.
+    let source = "- e\u{301}\n- [ ] b\n"
+    let stale = MarkdownAnalysis(source: "- \u{e9}\n- [ ] b\n")
+    let caret = NSRange(location: 11, length: 0) // inside "b" on the second line
+    let direct = applied(MarkdownEditing.command(.toggleTask, source: source, selection: caret, analysis: nil), to: source)
+    let withStale = applied(MarkdownEditing.command(.toggleTask, source: source, selection: caret, analysis: stale), to: source)
+    #expect(direct != nil)
+    #expect(withStale?.0 == direct?.0)
+    #expect(withStale?.0 == "- e\u{301}\n- [x] b\n")
 }

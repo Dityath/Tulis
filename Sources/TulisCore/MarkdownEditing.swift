@@ -28,6 +28,11 @@ public struct EditTransaction: Equatable, Sendable {
     }
 }
 
+/// Literal UTF-16 equality. Unlike `String ==`, this does not apply canonical equivalence.
+private func sameUTF16(_ a: String, _ b: String) -> Bool {
+    a.utf16.count == b.utf16.count && a.utf16.elementsEqual(b.utf16)
+}
+
 private func valid(_ range: NSRange, length: Int) -> Bool {
     range.location != NSNotFound && range.location >= 0 && range.length >= 0 && range.location <= length && range.length <= length - range.location
 }
@@ -423,8 +428,10 @@ public enum MarkdownEditing {
     }
 
     /// A supplied analysis is only trusted when it was built from exactly `source`.
+    /// Compares UTF-16 content literally: Swift `String ==` uses canonical equivalence,
+    /// which would accept e.g. precomposed "é" for decomposed "e\u{301}" despite different offsets.
     private static func matching(_ analysis: MarkdownAnalysis?, _ source: String) -> MarkdownAnalysis {
-        if let analysis, analysis.source == source { return analysis }
+        if let analysis, sameUTF16(analysis.source, source) { return analysis }
         return MarkdownAnalysis(source: source)
     }
 

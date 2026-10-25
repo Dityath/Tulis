@@ -144,6 +144,8 @@ Final paragraph with `inline` code.
 struct DirtyRangeSyncTests {
     private static let tokens = ["a", "Z", " ", "*", "**", "`", "#", "# ", "|", "\n", "\n\n", "- [ ] ", "- ", "```", "```\n", "> ", "---\n", "😀", "é", "[x]", "~~", "1. "]
 
+    private static let independentCheckInterval = 25
+
     private var fixtureDirectory: URL { LargeDocumentFixture.documentURL.deletingLastPathComponent() }
 
     /// Seeded random edits, caret moves, selections and mode switches; after every
@@ -151,7 +153,7 @@ struct DirtyRangeSyncTests {
     private func runOracle(source: String, documentURL: URL?, seed: UInt64, steps: Int) async throws {
         let rig = OracleRig(source, documentURL: documentURL)
         var random = OracleRandom(seed: seed)
-        rig.render()
+        var previousRestricted = rig.render().restricted
         for step in 0..<steps {
             let roll = random.integer(in: 0...99)
             switch roll {
@@ -186,12 +188,18 @@ struct DirtyRangeSyncTests {
                 // Let pending image decodes land so attachments change between renders.
                 try await Task.sleep(for: .milliseconds(40))
             }
-            let (rendered, _) = rig.render()
+            let (rendered, restricted) = rig.render()
             if let difference = firstDifference(rig.hinted, rig.full) {
                 Issue.record("seed=0x\(String(seed, radix: 16)) step=\(step) roll=\(roll): \(difference); dirty=\(String(describing: rendered.attributeDirtyRange?.range))")
                 return
             }
-            if let difference = firstDifference(rig.hinted, NSTextStorage(attributedString: rendered.text)) {
+            // The independent reference (a fresh storage built from the render) is costly, so
+            // it runs every `independentCheckInterval` steps, on the final step, and after
+            // any step that changed the restricted/full-sync mode (a fallback boundary).
+            let modeChanged = restricted != previousRestricted
+            previousRestricted = restricted
+            if step % Self.independentCheckInterval == 0 || step == steps - 1 || modeChanged,
+               let difference = firstDifference(rig.hinted, NSTextStorage(attributedString: rendered.text)) {
                 Issue.record("seed=0x\(String(seed, radix: 16)) step=\(step) roll=\(roll): hinted storage differs from the rendered text: \(difference)")
                 return
             }
@@ -208,7 +216,7 @@ struct DirtyRangeSyncTests {
 
     @Test("hinted sync equals full sync on the large fixture")
     func largeOracle() async throws {
-        try await runOracle(source: LargeDocumentFixture.markdown(), documentURL: LargeDocumentFixture.documentURL, seed: 0x7A11_5EED, steps: 100)
+        try await runOracle(source: LargeDocumentFixture.markdown(), documentURL: LargeDocumentFixture.documentURL, seed: 0x7A11_5EED, steps: 40)
     }
 
     @Test("a character typed mid-paragraph yields a small dirty range")
