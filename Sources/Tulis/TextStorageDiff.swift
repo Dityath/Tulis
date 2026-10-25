@@ -8,14 +8,51 @@ extension NSTextStorage {
     /// Makes the storage equal to `target` while editing only the lines and attribute
     /// runs that differ. TextKit 2 keeps layout fragments and attachment views for
     /// everything untouched, so unchanged content neither flickers nor scrolls.
-    func applyIncrementally(_ target: NSAttributedString) {
+    ///
+    /// `attributeRange`, when given, is the caller's guarantee (in `target`
+    /// coordinates) that attributes outside it already match `target` once the text
+    /// is spliced; only that range and the spliced lines are compared.
+    func applyIncrementally(_ target: NSAttributedString, attributeRange: NSRange? = nil) {
+        apply(target, attributeRange: attributeRange, edges: nil)
+    }
+
+    /// Applies a presentation render, comparing attributes only inside its dirty range.
+    /// Every attribute run is compared instead when:
+    /// - the render has no dirty range (see `EditorPresentation.attributeDirtyRange`);
+    /// - this storage never received the render the range was computed against, or
+    ///   anything else (marked text, find and replace, `NSTextView` itself, a plain
+    ///   `applyIncrementally`) edited it since;
+    /// - the storage length differs from that base render's display length;
+    /// - the splice falls back to the line diff, which may realign unchanged lines.
+    /// Returns true when the restricted comparison was used.
+    @discardableResult
+    func applyIncrementally(_ render: EditorRender) -> Bool {
+        let tracker = AttributeSyncTracker.tracker(for: self)
+        let hint = render.attributeDirtyRange.flatMap { hint in
+            tracker.appliedSerial == hint.baseSerial && length == hint.baseLength ? hint : nil
+        }
+        tracker.isApplying = true
+        let restricted = apply(render.text, attributeRange: hint?.range,
+                               edges: hint.map { ($0.commonPrefix, $0.commonSuffix) })
+        tracker.isApplying = false
+        tracker.appliedSerial = render.serial
+        return restricted
+    }
+
+    /// `edges` are precomputed common prefix/suffix lengths between the current string
+    /// and `target`; they are used only when they fit both strings.
+    @discardableResult
+    private func apply(_ target: NSAttributedString, attributeRange: NSRange?, edges: (Int, Int)?) -> Bool {
         let oldText = string as NSString
         let newText = target.string as NSString
 
         // A keystroke changes one line, so trimming the common prefix and suffix
         // reduces the edit to a single delete/insert pair. Comparing UTF-16 code
         // units avoids materializing and normalizing thousands of line strings.
-        let (prefix, suffix) = Self.commonEdges(old: oldText, new: newText)
+        let knownEdges = edges.flatMap { edges in
+            edges.0 >= 0 && edges.1 >= 0 && edges.0 + edges.1 <= min(oldText.length, newText.length) ? edges : nil
+        }
+        let (prefix, suffix) = knownEdges ?? oldText.commonUTF16Edges(with: newText)
 
         // Attribute-only refreshes (selection changes) keep the source unchanged;
         // there is nothing to splice, only attributes to compare.
@@ -75,38 +112,14 @@ extension NSTextStorage {
                 insert(target.attributedSubstring(from: range), at: range.location)
             }
         }
-        syncAttributes(with: target)
+        // A kept line in the line diff may come from another old position, so a range
+        // derived from prefix/suffix alignment only holds for the direct splice.
+        let syncRange = directReplacement ? attributeRange.map { range in
+            newMiddle.length > 0 ? NSUnionRange(range, newMiddle) : range
+        } : nil
+        syncAttributes(with: target, in: syncRange)
         endEditing()
-    }
-
-    /// Lengths of the common leading and trailing UTF-16 unit runs.
-    private static func commonEdges(old: NSString, new: NSString) -> (Int, Int) {
-        let oldLength = old.length
-        let newLength = new.length
-        guard oldLength > 0, newLength > 0 else { return (0, 0) }
-        var oldUnits = [unichar](repeating: 0, count: oldLength)
-        var newUnits = [unichar](repeating: 0, count: newLength)
-        old.getCharacters(&oldUnits, range: NSRange(location: 0, length: oldLength))
-        new.getCharacters(&newUnits, range: NSRange(location: 0, length: newLength))
-
-        let limit = min(oldLength, newLength)
-        var prefix = 0
-        oldUnits.withUnsafeBufferPointer { oldBuffer in
-            newUnits.withUnsafeBufferPointer { newBuffer in
-                while prefix < limit, oldBuffer[prefix] == newBuffer[prefix] { prefix += 1 }
-            }
-        }
-        var suffix = 0
-        let maxSuffix = limit - prefix
-        oldUnits.withUnsafeBufferPointer { oldBuffer in
-            newUnits.withUnsafeBufferPointer { newBuffer in
-                while suffix < maxSuffix,
-                      oldBuffer[oldLength - 1 - suffix] == newBuffer[newLength - 1 - suffix] {
-                    suffix += 1
-                }
-            }
-        }
-        return (prefix, suffix)
+        return syncRange != nil
     }
 
     /// Offset just after the last newline at or before `index`.
@@ -145,10 +158,12 @@ extension NSTextStorage {
     }
 
     /// Rewrites attributes only where a run differs; attachments compare by identity.
-    /// Walks the union of both run boundaries so each range is inspected once.
-    private func syncAttributes(with target: NSAttributedString) {
-        let limit = min(length, target.length)
-        var index = 0
+    /// Walks the union of both run boundaries so each range is inspected once, within
+    /// `range` when given and over the whole storage otherwise.
+    private func syncAttributes(with target: NSAttributedString, in range: NSRange? = nil) {
+        let sharedLength = min(length, target.length)
+        var index = range.map { min(max(0, $0.location), sharedLength) } ?? 0
+        let limit = range.map { min(max(index, NSMaxRange($0)), sharedLength) } ?? sharedLength
         var currentRange = NSRange(location: 0, length: 0)
         var wantedRange = NSRange(location: 0, length: 0)
         var current: [NSAttributedString.Key: Any]?
@@ -182,5 +197,66 @@ extension NSTextStorage {
             location = NSMaxRange(line)
         }
         return ranges
+    }
+}
+
+extension NSString {
+    /// Lengths of the common leading and trailing UTF-16 unit runs; they never overlap.
+    func commonUTF16Edges(with other: NSString) -> (prefix: Int, suffix: Int) {
+        let oldLength = length
+        let newLength = other.length
+        guard oldLength > 0, newLength > 0 else { return (0, 0) }
+        var oldUnits = [unichar](repeating: 0, count: oldLength)
+        var newUnits = [unichar](repeating: 0, count: newLength)
+        getCharacters(&oldUnits, range: NSRange(location: 0, length: oldLength))
+        other.getCharacters(&newUnits, range: NSRange(location: 0, length: newLength))
+
+        let limit = min(oldLength, newLength)
+        var prefix = 0
+        oldUnits.withUnsafeBufferPointer { oldBuffer in
+            newUnits.withUnsafeBufferPointer { newBuffer in
+                while prefix < limit, oldBuffer[prefix] == newBuffer[prefix] { prefix += 1 }
+            }
+        }
+        var suffix = 0
+        let maxSuffix = limit - prefix
+        oldUnits.withUnsafeBufferPointer { oldBuffer in
+            newUnits.withUnsafeBufferPointer { newBuffer in
+                while suffix < maxSuffix,
+                      oldBuffer[oldLength - 1 - suffix] == newBuffer[newLength - 1 - suffix] {
+                    suffix += 1
+                }
+            }
+        }
+        return (prefix, suffix)
+    }
+}
+
+nonisolated(unsafe) private var attributeSyncTrackerKey: UInt8 = 0
+
+/// Remembers which render a storage holds. Any edit made outside
+/// `applyIncrementally(_: EditorRender)` (observed through `didProcessEditing`)
+/// forgets it, so a dirty range is never trusted against stale contents.
+private final class AttributeSyncTracker: NSObject {
+    var appliedSerial: UInt64?
+    var isApplying = false
+
+    static func tracker(for storage: NSTextStorage) -> AttributeSyncTracker {
+        if let existing = objc_getAssociatedObject(storage, &attributeSyncTrackerKey) as? AttributeSyncTracker {
+            return existing
+        }
+        let tracker = AttributeSyncTracker()
+        objc_setAssociatedObject(storage, &attributeSyncTrackerKey, tracker, .OBJC_ASSOCIATION_RETAIN_NONATOMIC)
+        NotificationCenter.default.addObserver(
+            tracker,
+            selector: #selector(storageDidProcessEditing(_:)),
+            name: NSTextStorage.didProcessEditingNotification,
+            object: storage
+        )
+        return tracker
+    }
+
+    @objc private func storageDidProcessEditing(_ notification: Notification) {
+        if !isApplying { appliedSerial = nil }
     }
 }

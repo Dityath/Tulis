@@ -281,7 +281,8 @@ struct MarkdownEditor: NSViewRepresentable {
             projection = rendered.projection
             lastRenderKey = renderKey
             isApplyingProjection = true
-            view.textStorage?.applyIncrementally(rendered.text)
+            // Compares attributes only inside `rendered.attributeDirtyRange` when provably safe.
+            view.textStorage?.applyIncrementally(rendered)
             setDisplaySelection(currentSelection, in: rendered.projection, view: view)
             view.typingAttributes = editingBlockRange == nil ? EditorTheme.baseAttributes : EditorTheme.codeBlockAttributes
             view.configureBlockControls(rendered.blockControls)

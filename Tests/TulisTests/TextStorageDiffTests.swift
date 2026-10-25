@@ -142,6 +142,39 @@ struct TextStorageDiffTests {
         #expect(attributesMatch(storage, target, context: "fallback attachment case"))
     }
 
+    @Test("an attribute range limits the attribute walk to that range and the spliced lines")
+    func attributeRangeLimitsSync() {
+        let black = NSColor(calibratedWhite: 0, alpha: 1)
+        let red = NSColor(calibratedRed: 1, green: 0, blue: 0, alpha: 1)
+        let blue = NSColor(calibratedRed: 0, green: 0, blue: 1, alpha: 1)
+        let green = NSColor(calibratedRed: 0, green: 1, blue: 0, alpha: 1)
+        let old = attributed("alpha\nbeta\ngamma\n", color: black)
+        let target = NSMutableAttributedString(attributedString: attributed("alpha\nbetx\ngamma\n", color: black))
+        target.addAttribute(.foregroundColor, value: red, range: NSRange(location: 0, length: 5))
+        target.addAttribute(.foregroundColor, value: green, range: NSRange(location: 6, length: 4))
+        target.addAttribute(.foregroundColor, value: blue, range: NSRange(location: 11, length: 5))
+        let storage = NSTextStorage(attributedString: old)
+        storage.applyIncrementally(target, attributeRange: NSRange(location: 11, length: 5))
+        #expect(storage.string == target.string)
+        // Outside the range the caller vouched for equality, so the walk never looks there.
+        #expect(storage.attribute(.foregroundColor, at: 0, effectiveRange: nil) as? NSColor == black)
+        #expect(storage.attribute(.foregroundColor, at: 6, effectiveRange: nil) as? NSColor == green)
+        #expect(storage.attribute(.foregroundColor, at: 11, effectiveRange: nil) as? NSColor == blue)
+    }
+
+    @Test("the line-diff fallback ignores an attribute range")
+    func lineDiffIgnoresAttributeRange() {
+        let lines = (0..<100).map { "line-\($0)" }
+        var changed = lines
+        for index in 10..<90 { changed[index] = "changed-\(index)" }
+        let old = attributed(lines.joined(separator: "\n"))
+        let target = NSMutableAttributedString(attributedString: attributed(changed.joined(separator: "\n")))
+        target.addAttribute(.foregroundColor, value: NSColor(calibratedRed: 1, green: 0, blue: 0, alpha: 1), range: NSRange(location: 0, length: 6))
+        let storage = NSTextStorage(attributedString: old)
+        storage.applyIncrementally(target, attributeRange: NSRange(location: 0, length: 0))
+        #expect(attributesMatch(storage, target, context: "line-diff fallback with attribute range"))
+    }
+
     @Test("typing beside a table image and code block retains table and image attachments")
     @MainActor
     func editorTypingKeepsTableAndImage() async throws {

@@ -10,6 +10,66 @@ struct EditorRender {
     let blockControls: [EditorBlockControl]
     /// True when any code block or inline code decoration attribute was applied (may be conservatively true).
     let hasCodeDecorations: Bool
+    /// Identifies this render, so a storage can tell which render it holds.
+    let serial: UInt64
+    /// Where attributes may differ from the previous render; nil means compare everything.
+    let attributeDirtyRange: AttributeDirtyRange?
+}
+
+/// A display range of a render outside which its attributes provably equal those of
+/// the base render (after aligning the two display strings by their common edges).
+struct AttributeDirtyRange: Equatable {
+    /// In the new display string; may be empty when only the spliced text changed.
+    let range: NSRange
+    let baseSerial: UInt64
+    let baseLength: Int
+    /// Common UTF-16 prefix/suffix lengths of the base and new display strings.
+    let commonPrefix: Int
+    let commonSuffix: Int
+}
+
+/// One attribute mutation of a render, in display coordinates. Every attribute the
+/// render sets goes through exactly one recorded op, and each op's effect depends only
+/// on its kind, its attachment and the attributes already at a position.
+private struct AttributeOp {
+    enum Kind: Equatable {
+        case span(MarkdownSpan.Kind, codeBlockID: Int?)
+        case marker
+        case list(depth: Int)
+        case token(CodeToken.Kind)
+        case attachment
+        case editingBlock
+        case editingFirstLine
+    }
+    let range: NSRange
+    let kind: Kind
+    /// Compared by identity, as the storage diff does; held strongly so an identity is never reused.
+    let attachment: NSTextAttachment?
+
+    func matches(_ old: AttributeOp, shift: Int) -> Bool {
+        range.length == old.range.length && range.location == old.range.location + shift
+            && attachment === old.attachment && kind == old.kind
+    }
+}
+
+/// Ops in application order, split into the render's passes. Ops of one pass are
+/// applied before any op of the next, so passes can be aligned independently.
+private struct AttributeLog {
+    enum Pass: Int, CaseIterable { case spans, markers, lists, tokens, attachments, editing }
+    private(set) var passes = [[AttributeOp]](repeating: [], count: Pass.allCases.count)
+
+    mutating func record(_ pass: Pass, _ kind: AttributeOp.Kind, _ range: NSRange, attachment: NSTextAttachment? = nil) {
+        passes[pass.rawValue].append(AttributeOp(range: range, kind: kind, attachment: attachment))
+    }
+}
+
+/// Inputs that select a different rendering mode; any change forces a full attribute sync.
+private struct RenderMode: Equatable {
+    let documentURL: URL?
+    let revealAll: Bool
+    let forcedRenderedTableRanges: [NSRange]
+    let editingBlockRange: NSRange?
+    let explicitBlockEditing: Bool
 }
 
 /// Builds the native attributed display from canonical Markdown source.
@@ -54,6 +114,17 @@ final class EditorPresentation {
     private var usedCodeTokenKeys: Set<CodeTokenKey> = []
     /// Number of completed decodes per file path (test hook).
     private(set) var decodeCounts: [String: Int] = [:]
+
+    private static var lastSerial: UInt64 = 0
+    /// What the next render diffs its attributes against.
+    private struct Baseline {
+        let serial: UInt64
+        let display: String
+        let log: AttributeLog
+        let mode: RenderMode
+    }
+    private var baseline: Baseline?
+    private var assetsChangedSinceRender = false
 
     private struct CachedStat { let key: AssetKey?; let checked: Date }
     private var statCache: [URL: CachedStat] = [:]
@@ -145,19 +216,28 @@ final class EditorPresentation {
             editingBlockRange: editingBlockRange
         )
 
+        // Every attribute mutation below is recorded in `log`; the dirty range relies on it.
+        var log = AttributeLog()
         let result = NSMutableAttributedString(string: projection.string, attributes: EditorTheme.baseAttributes)
         var hasCodeDecorations = false
+        var codeBlockCount = 0
         for span in analysis.spans where span.kind != .syntaxMarker {
+            // An ordinal rather than the source offset, so typing above a code block
+            // leaves its attribute run (and its layout fragments) unchanged.
+            let codeBlockID = span.kind == .codeBlock ? codeBlockCount : nil
+            if span.kind == .codeBlock { codeBlockCount += 1 }
             guard let range = projection.displayRange(forSourceRange: span.range), range.length > 0,
                   NSMaxRange(range) <= result.length else { continue }
             if span.kind == .codeBlock || span.kind == .inlineCode { hasCodeDecorations = true }
-            apply(span.kind, range: range, codeBlockID: span.kind == .codeBlock ? span.range.location : nil, to: result)
+            apply(span.kind, range: range, codeBlockID: codeBlockID, to: result)
+            log.record(.spans, .span(span.kind, codeBlockID: codeBlockID), range)
         }
         // Only visible marker glyphs are dimmed; a hidden marker maps to a zero-length boundary.
         for span in analysis.spans where span.kind == .syntaxMarker {
             guard let range = projection.displayRange(forSourceRange: span.range), range.length > 0,
                   NSMaxRange(range) <= result.length else { continue }
             result.addAttribute(.foregroundColor, value: EditorTheme.syntaxMarkerColor, range: range)
+            log.record(.markers, .marker, range)
         }
         let sourceText = analysis.source as NSString
         for item in analysis.listItems {
@@ -165,9 +245,10 @@ final class EditorPresentation {
             guard let range = projection.displayRange(forSourceRange: itemLine), range.length > 0,
                   NSMaxRange(range) <= result.length else { continue }
             result.addAttribute(.paragraphStyle, value: listParagraph(depth: item.depth), range: range)
+            log.record(.lists, .list(depth: item.depth), range)
         }
 
-        applyCodeTokens(analysis: analysis, projection: projection, to: result)
+        applyCodeTokens(analysis: analysis, projection: projection, to: result, log: &log)
         let blockControls = applyAttachments(
             analysis: analysis,
             projection: projection,
@@ -177,16 +258,89 @@ final class EditorPresentation {
             decodedImages: decodedImages,
             onReplaceSource: onReplaceSource,
             onEditBlock: onEditBlock,
-            to: result
+            to: result,
+            log: &log
         )
         if let editingBlockRange, let range = projection.displayRange(forSourceRange: editingBlockRange), range.length > 0 {
             result.setAttributes(EditorTheme.codeBlockAttributes, range: range)
+            log.record(.editing, .editingBlock, range)
             let firstLine = (result.string as NSString).lineRange(for: NSRange(location: range.location, length: 0))
             let paragraph = EditorTheme.codeParagraph.mutableCopy() as! NSMutableParagraphStyle
             paragraph.paragraphSpacingBefore = 34
             result.addAttribute(.paragraphStyle, value: paragraph, range: firstLine)
+            log.record(.editing, .editingFirstLine, firstLine)
         }
-        return EditorRender(projection: projection, text: result, blockControls: blockControls, hasCodeDecorations: hasCodeDecorations)
+
+        let mode = RenderMode(documentURL: documentURL, revealAll: revealAll,
+                              forcedRenderedTableRanges: forcedRenderedTableRanges,
+                              editingBlockRange: editingBlockRange, explicitBlockEditing: onEditBlock != nil)
+        Self.lastSerial &+= 1
+        let serial = Self.lastSerial
+        let dirtyRange = attributeDirtyRange(display: result.mutableString, log: log, mode: mode)
+        baseline = Baseline(serial: serial, display: projection.string, log: log, mode: mode)
+        assetsChangedSinceRender = false
+        return EditorRender(projection: projection, text: result, blockControls: blockControls,
+                            hasCodeDecorations: hasCodeDecorations, serial: serial, attributeDirtyRange: dirtyRange)
+    }
+
+    /// The new display range that contains every attribute difference from the
+    /// previous render once both display strings are aligned by their common prefix
+    /// and suffix (exactly how `applyIncrementally` splices the text).
+    ///
+    /// Each pass of ops is aligned by its longest common prefix (identical ops lying
+    /// wholly inside the common display prefix) and suffix (identical ops shifted by
+    /// the length delta, lying wholly inside the common display suffix). A position
+    /// outside every unmatched op, old or new, is then covered by the same ops in the
+    /// same order in both renders, so its attributes are equal. The result is
+    /// expanded to whole paragraphs.
+    ///
+    /// Returns nil (compare everything) when there is no previous render, the
+    /// rendering mode (document URL, reveal-all, forced tables, block editing)
+    /// changed, or an image finished decoding since the previous render.
+    private func attributeDirtyRange(display: NSString, log: AttributeLog, mode: RenderMode) -> AttributeDirtyRange? {
+        guard let baseline, baseline.mode == mode, !assetsChangedSinceRender else { return nil }
+        let old = baseline.display as NSString
+        let (prefix, suffix) = old.commonUTF16Edges(with: display)
+        let oldLength = old.length
+        let newLength = display.length
+        let delta = newLength - oldLength
+        let oldTail = oldLength - suffix
+        let newTail = newLength - suffix
+        var lower = Int.max
+        var upper = Int.min
+        func cover(_ start: Int, _ end: Int) {
+            lower = min(lower, start)
+            upper = max(upper, end)
+        }
+        for (pass, ops) in log.passes.enumerated() {
+            let previous = baseline.log.passes[pass]
+            let shared = min(ops.count, previous.count)
+            var head = 0
+            while head < shared, NSMaxRange(ops[head].range) <= prefix, ops[head].matches(previous[head], shift: 0) {
+                head += 1
+            }
+            var tail = 0
+            while tail < shared - head {
+                let op = ops[ops.count - 1 - tail]
+                guard op.range.location >= newTail, op.matches(previous[previous.count - 1 - tail], shift: delta) else { break }
+                tail += 1
+            }
+            for op in ops[head..<(ops.count - tail)] { cover(op.range.location, NSMaxRange(op.range)) }
+            // Old ops map into new coordinates; anything inside the changed middle maps
+            // to the new middle, which the splice rewrites anyway.
+            for op in previous[head..<(previous.count - tail)] {
+                let start = op.range.location, end = NSMaxRange(op.range)
+                cover(start < prefix ? start : (start >= oldTail ? start + delta : prefix),
+                      end <= prefix ? end : (end > oldTail ? end + delta : newTail))
+            }
+        }
+        var range = NSRange(location: prefix, length: 0)
+        if lower < upper {
+            let start = min(max(0, lower), newLength)
+            range = display.paragraphRange(for: NSRange(location: start, length: min(upper, newLength) - start))
+        }
+        return AttributeDirtyRange(range: range, baseSerial: baseline.serial, baseLength: oldLength,
+                                   commonPrefix: prefix, commonSuffix: suffix)
     }
 
     private func apply(_ kind: MarkdownSpan.Kind, range: NSRange, codeBlockID: Int?, to text: NSMutableAttributedString) {
@@ -219,7 +373,7 @@ final class EditorPresentation {
         }
     }
 
-    private func applyCodeTokens(analysis: MarkdownAnalysis, projection: MarkdownProjection, to text: NSMutableAttributedString) {
+    private func applyCodeTokens(analysis: MarkdownAnalysis, projection: MarkdownProjection, to text: NSMutableAttributedString, log: inout AttributeLog) {
         let source = analysis.source as NSString
         for code in analysis.codeBlocks {
             guard code.contentRange.location >= 0, NSMaxRange(code.contentRange) <= source.length else { continue }
@@ -229,6 +383,7 @@ final class EditorPresentation {
                 guard let range = projection.displayRange(forSourceRange: sourceRange), range.length > 0,
                       NSMaxRange(range) <= text.length else { continue }
                 text.addAttribute(.foregroundColor, value: EditorTheme.codeTokenColor(token.kind), range: range)
+                log.record(.tokens, .token(token.kind), range)
             }
         }
         codeTokenCache = codeTokenCache.filter { usedCodeTokenKeys.contains($0.key) }
@@ -250,7 +405,7 @@ final class EditorPresentation {
         return tokens
     }
 
-    private func applyAttachments(analysis: MarkdownAnalysis, projection: MarkdownProjection, validTables: [(NSRange, MarkdownTable)?], tableSessionsByID: [Int: MarkdownTableSession], imageURLs: [Int: URL], decodedImages: [Int: NSImage], onReplaceSource: @escaping (NSRange, String) -> Void, onEditBlock: ((NSRange) -> Void)?, to text: NSMutableAttributedString) -> [EditorBlockControl] {
+    private func applyAttachments(analysis: MarkdownAnalysis, projection: MarkdownProjection, validTables: [(NSRange, MarkdownTable)?], tableSessionsByID: [Int: MarkdownTableSession], imageURLs: [Int: URL], decodedImages: [Int: NSImage], onReplaceSource: @escaping (NSRange, String) -> Void, onEditBlock: ((NSRange) -> Void)?, to text: NSMutableAttributedString, log: inout AttributeLog) -> [EditorBlockControl] {
         var controls: [EditorBlockControl] = []
         var blocks: [String: MarkdownBlockAttachment] = [:]
         var tasks: [Int: MarkdownTaskAttachment] = [:]
@@ -333,6 +488,7 @@ final class EditorPresentation {
                 text.removeAttribute(.tulisInlineCode, range: segment.displayRange)
                 text.addAttribute(.attachment, value: native, range: segment.displayRange)
                 text.addAttribute(.font, value: EditorTheme.bodyFont, range: segment.displayRange)
+                log.record(.attachments, .attachment, segment.displayRange, attachment: native)
             }
         }
         blockAttachments = blocks
@@ -404,6 +560,7 @@ final class EditorPresentation {
                 self.decodeCounts[key.path, default: 0] += 1
                 self.decodedImageStore[key] = NSImage(cgImage: image.value, size: NSSize(width: image.value.width, height: image.value.height))
                 self.imageStates[key] = .ready
+                self.assetsChangedSinceRender = true
                 self.scheduleAssetRefresh()
             }
         }
