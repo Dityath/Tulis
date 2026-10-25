@@ -55,7 +55,7 @@ open build/Tulis.app
 Native GUI acceptance checks remain open. See the [manual verification checklist](docs/priority-1-verification.md)
 and its [fixture](docs/fixtures/priority-1.md). See the [documentation index](docs/README.md) for architecture and remaining work.
 
-Whole-document re-projection on every keystroke is measured, not guessed: about 141.5 ms
+Whole-document re-projection on every keystroke is measured, not guessed: about 107 ms
 per character on a 1,200-paragraph document, down from 206 ms, against 0.5 ms for caret
 movement. Method, environment, and recorded numbers: [docs/perf-baseline.md](docs/perf-baseline.md).
 

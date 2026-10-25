@@ -132,6 +132,9 @@ struct LargeDocumentPerformanceTests {
     private static let warmupKeystrokes = 5
     private static let keystrokeCount = 30
     private static let caretMoveCount = 30
+    private static let enterWarmup = 2
+    private static let plainParagraphCount = 31
+    private static let memoryKeystrokeCount = 300
     private static let keystrokeCeilingMilliseconds = 400.0
     private static let caretMoveCeilingMilliseconds = 400.0
 
@@ -219,5 +222,81 @@ struct LargeDocumentPerformanceTests {
             caretMoves.median <= Self.caretMoveCeilingMilliseconds,
             "Median caret move \(String(format: "%.1f", caretMoves.median))ms exceeded the regression ceiling; see docs/perf-baseline.md"
         )
+    }
+
+    @Test func enterInListStaysResponsive() throws {
+        let h = PerformanceHarness(LargeDocumentFixture.markdown())
+        h.coordinator.refresh(preserving: NSRange(location: 0, length: 0))
+        h.layoutViewport()
+
+        // Paragraph indices divisible by 29 (and not 41) are followed by a bullet list.
+        let items = (15..<37).map { "Bullet entry \($0 * 29)" }
+        var sample = LatencySample()
+        for (index, item) in items.enumerated() {
+            let match = h.displayRange(item)
+            try #require(match.location != NSNotFound, "\(item) missing from the projection")
+            let line = (h.view.string as NSString).lineRange(for: match)
+            let lineEnd = line.location + line.length - ((h.view.string as NSString).substring(with: line).hasSuffix("\n") ? 1 : 0)
+            h.view.setSelectedRange(NSRange(location: lineEnd, length: 0))
+            h.view.layoutSubtreeIfNeeded()
+            let before = (h.box.value as NSString).length
+            let start = DispatchTime.now().uptimeNanoseconds
+            h.view.doCommand(by: #selector(NSResponder.insertNewline(_:)))
+            h.view.layoutSubtreeIfNeeded()
+            h.scroll.contentView.layoutSubtreeIfNeeded()
+            let elapsed = milliseconds(from: start, to: DispatchTime.now().uptimeNanoseconds)
+            #expect((h.box.value as NSString).length > before, "Enter must extend the source")
+            if index >= Self.enterWarmup { sample.add(milliseconds: elapsed) }
+        }
+
+        print("[Perf] enter in list x\(sample.values.count) after \(Self.enterWarmup) warm-up: median \(String(format: "%.1f", sample.median))ms p95 \(String(format: "%.1f", sample.p95))ms max \(String(format: "%.1f", sample.max))ms")
+        #expect(sample.median <= Self.keystrokeCeilingMilliseconds, "Median Enter exceeded the regression ceiling")
+    }
+
+    @Test func caretAcrossPlainParagraphsStaysResponsive() throws {
+        // The fixture has no paragraph free of inline syntax, so splice a run of plain ones in.
+        let plain = (0..<Self.plainParagraphCount).map { "Plain paragraph \($0) with ordinary words only." }
+        var source = LargeDocumentFixture.markdown()
+        let anchor = try #require(source.range(of: "Paragraph 600 carries"))
+        let lineEnd = try #require(source[anchor.lowerBound...].firstIndex(of: "\n"))
+        source.insert(contentsOf: "\n\n" + plain.joined(separator: "\n\n"), at: lineEnd)
+
+        let h = PerformanceHarness(source)
+        h.coordinator.refresh(preserving: NSRange(location: 0, length: 0))
+        h.layoutViewport()
+
+        var sample = LatencySample()
+        for (index, text) in plain.enumerated() {
+            let match = h.displayRange(text)
+            try #require(match.location != NSNotFound, "\(text) missing from the projection")
+            let target = NSRange(location: match.location + match.length / 2, length: 0)
+            let start = DispatchTime.now().uptimeNanoseconds
+            h.moveCaret(to: target)
+            let elapsed = milliseconds(from: start, to: DispatchTime.now().uptimeNanoseconds)
+            if index > 0 { sample.add(milliseconds: elapsed) }
+        }
+
+        print("[Perf] caret across plain paragraphs x\(sample.values.count): median \(String(format: "%.1f", sample.median))ms p95 \(String(format: "%.1f", sample.p95))ms max \(String(format: "%.1f", sample.max))ms")
+        #expect(sample.median <= Self.caretMoveCeilingMilliseconds, "Median plain-paragraph caret move exceeded the regression ceiling")
+    }
+
+    @Test func memoryAfterTyping() throws {
+        let h = PerformanceHarness(LargeDocumentFixture.markdown())
+        h.coordinator.refresh(preserving: NSRange(location: 0, length: 0))
+        h.layoutViewport()
+        let middle = h.displayRange("Paragraph 600 carries")
+        try #require(middle.location != NSNotFound, "Middle paragraph missing from the projection")
+        var caret = NSRange(location: middle.location + middle.length / 2, length: 0)
+
+        let before = residentFootprintBytes()
+        for _ in 0..<Self.memoryKeystrokeCount {
+            h.keystroke(at: caret)
+            caret = NSRange(location: min(caret.location + 1, (h.view.string as NSString).length), length: 0)
+        }
+        let after = residentFootprintBytes()
+        let delta = (before.flatMap { b in after.map { Double(Int64($0) - Int64(b)) / 1_048_576 } }) ?? 0
+
+        print("[Perf] memory after typing x\(Self.memoryKeystrokeCount): \(before.map(megabytes) ?? "unknown")MB -> \(after.map(megabytes) ?? "unknown")MB (delta \(String(format: "%.1f", delta))MB)")
+        #expect(h.box.value.contains("x"), "Typing must reach the source")
     }
 }

@@ -153,6 +153,50 @@ One uninstrumented `scripts/perf.sh` run after v4:
 variation (the preceding instrumented run was 367.4 ms), not a regression. Compared
 with the initial baseline, median typing fell from 206.0 ms to 141.5 ms (−31%).
 
+## After the performance & cleanup pass
+
+Same fixture and `scripts/perf.sh` flow as above, with three metrics added to
+`LargeDocumentPerformanceTests`: `enter in list` (Enter at the end of 20 list items in the
+middle of the document, through `doCommand(by: insertNewline)`), `caret across plain
+paragraphs` (caret stepped through 30 consecutive plain paragraphs spliced into the
+fixture, since the generated paragraphs all contain inline syntax), and `memory after
+typing` (footprint before/after 300 keystrokes). "Before" is the base commit `d036782`
+with the identical test file; "after" is HEAD. Two runs each, standalone, debug build.
+
+| | |
+| :--- | :--- |
+| Commit (after) | `3d6d448` (branch `swarm/perf-cleanup`, plus the new test file) |
+| Commit (before) | `d036782` |
+| Device | Apple M2, 16 GB (`hw.memsize` 17179869184) |
+| OS | macOS 26.6.2 (25G83) |
+
+| Metric | Before run 1 / run 2 | After run 1 / run 2 |
+| :--- | ---: | ---: |
+| `open + first render + layout` | 376.5 / 345.0 ms | 348.5 / 361.8 ms |
+| `keystroke` median (n=30) | 135.8 / 136.6 ms | **107.1 / 106.3 ms** |
+| `keystroke` p95 | 136.7 / 143.5 ms | 108.8 / 107.5 ms |
+| `keystroke` max | 137.5 / 149.7 ms | 110.0 / 110.7 ms |
+| `caret move` median (n=30) | 0.5 / 0.5 ms | 0.4 / 0.4 ms |
+| `caret move` max | 87.9 / 86.4 ms | 76.8 / 77.2 ms |
+| `enter in list` median (n=20) | 206.9 / 206.8 ms | **106.9 / 102.8 ms** |
+| `enter in list` p95 / max | 207.5 / 207.7; 225.3 / 231.9 ms | 108.1 / 111.4; 103.6 / 103.7 ms |
+| `caret across plain paragraphs` median (n=30) | 68.2 / 67.5 ms | **0.4 / 0.4 ms** |
+| `caret across plain paragraphs` p95 / max | 69.3 / 69.6; 68.2 / 68.2 ms | 0.4 / 0.4; 0.4 / 0.4 ms |
+| `memory after typing` (300 keystrokes) | 68.9 → 453.9 MB (+385.0); 68.8 → 450.8 MB (+381.9) | 71.0 → 85.9 MB (+14.9); 70.5 → 91.3 MB (+20.8) |
+| Process footprint (open to end of the keystroke test) | 8.4 → 100.2 MB; 8.4 → 99.3 MB | 8.3 → 55.2 MB; 8.4 → 54.9 MB |
+
+Keystroke median fell about 21% (136 to 107 ms) because attribute sync now walks only a
+proven dirty range instead of the whole projection, with a full-sync fallback. Enter in a
+list halved (207 to ~105 ms) because it reuses the cached parse instead of re-analyzing
+the document, on top of the same sync improvement. Moving the caret across plain
+paragraphs dropped from about 68 ms to 0.4 ms because the render key now ignores plain
+paragraphs, so those moves no longer trigger a re-render. Memory growth while typing fell
+from about 383 MB to 15-21 MB because Undo stores fragment edits (inverse `TextEdit`s)
+instead of full-document snapshots; the lower process footprint also reflects cached block
+previews. Open time and caret moves on syntax-bearing
+paragraphs are unchanged within run-to-run noise. Numbers come from debug test builds;
+`swift build -c release` also succeeds.
+
 ## How to read this
 
 - **Caret movement is healthy.** Median 0.5 ms; the ~94 ms spike occurred once and

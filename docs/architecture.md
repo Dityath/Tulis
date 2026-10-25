@@ -12,8 +12,14 @@ is hidden outside the selection. Attachments are presentation, not document cont
 
 `EditorPresentation` builds attributed text. `TextStorageDiff` applies local changes
 and preserves unchanged attachments. `ScrollAnchor` compensates for layout changes.
-Document parsing/projection still runs in full during edits; historical performance
-numbers and measurement methods are in the [baseline](perf-baseline.md).
+Document parsing/projection still runs in full during edits, but analysis is cached,
+the render key ignores plain paragraphs, and attribute sync is limited to a proven dirty
+range (full sync is the fallback). Performance numbers and measurement methods are in the
+[baseline](perf-baseline.md).
+
+`MarkdownEditor.Coordinator` is split across `MarkdownEditor` plus `+Input`, `+Blocks`,
+`+ImageImport`, and `+History` files. Undo stores fragment edits (inverse `TextEdit`s
+computed by `SourceDiff`) instead of full-document snapshots.
 
 ## Blocks and table cells
 
