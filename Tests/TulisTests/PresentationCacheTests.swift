@@ -86,4 +86,91 @@ struct PresentationCacheTests {
         #expect(first.first?.session === second.first?.session)
         #expect(second.first?.sourceRange.location == ("intro more text\n\n" as NSString).length)
     }
+
+    private func legacyControls(_ text: NSAttributedString) -> [EditorBlockControl] {
+        var controls: [EditorBlockControl] = []
+        text.enumerateAttribute(.attachment, in: NSRange(location: 0, length: text.length)) { value, range, _ in
+            let preview: MarkdownBlockPreview?
+            if let table = value as? MarkdownTableAttachment { preview = table.preview }
+            else { preview = (value as? MarkdownBlockAttachment)?.preview }
+            guard let preview, let attachment = value as? NSTextAttachment else { return }
+            controls.append(EditorBlockControl(identity: ObjectIdentifier(attachment), location: range.location, preview: preview, table: value as? MarkdownTableAttachment))
+        }
+        return controls
+    }
+
+    private func scansCodeDecorations(_ text: NSAttributedString) -> Bool {
+        var found = false
+        let full = NSRange(location: 0, length: text.length)
+        for key in [NSAttributedString.Key.tulisCodeBlock, .tulisInlineCode] {
+            text.enumerateAttribute(key, in: full) { value, _, _ in if value != nil { found = true } }
+        }
+        return found
+    }
+
+    @Test("render result matches enumeration of the attributed string")
+    func renderResultMatchesEnumeration() async throws {
+        let dir = try makeDirectory()
+        defer { try? FileManager.default.removeItem(at: dir) }
+        try writePNG(to: dir.appendingPathComponent("pic.png"), shade: 0.5)
+        let documentURL = dir.appendingPathComponent("doc.md")
+        let markdown = """
+        # Title with `code`
+
+        - [ ] task one
+        - [x] task two
+          - nested **bold** and *italic*
+
+        | A | B |
+        | --- | --- |
+        | 1 | 2 |
+
+        ![pic](pic.png)
+
+        ```swift
+        let x = 1
+        ```
+
+        ---
+        """
+        let presentation = EditorPresentation()
+        let analysis = MarkdownAnalysis(source: markdown)
+        var latest = presentation.render(analysis: analysis, selection: NSRange(location: 0, length: 0), documentURL: documentURL, revealAll: false, onEditBlock: { _ in }, onReplaceSource: { _, _ in })
+        for _ in 0..<200 {
+            try await Task.sleep(for: .milliseconds(25))
+            latest = presentation.render(analysis: analysis, selection: NSRange(location: 0, length: 0), documentURL: documentURL, revealAll: false, onEditBlock: { _ in }, onReplaceSource: { _, _ in })
+            if latest.blockControls.count >= 3 && presentation.decodeCounts.count == 1 { break }
+        }
+        let expected = legacyControls(latest.text)
+        #expect(expected.count >= 3)
+        #expect(latest.blockControls.map(\.identity) == expected.map(\.identity))
+        #expect(latest.blockControls.map(\.location) == expected.map(\.location))
+        #expect(latest.blockControls.map { $0.table != nil } == expected.map { $0.table != nil })
+        #expect(zip(latest.blockControls, expected).allSatisfy { $0.preview === $1.preview })
+        #expect(latest.hasCodeDecorations == scansCodeDecorations(latest.text))
+        #expect(latest.hasCodeDecorations)
+    }
+
+    @Test("a document without code reports no code decorations")
+    func noCodeDecorations() {
+        let presentation = EditorPresentation()
+        let render = presentation.render(analysis: MarkdownAnalysis(source: "# Plain\n\n- [ ] a\n- b\n\n**bold**"), selection: NSRange(location: 0, length: 0), documentURL: nil, revealAll: false, onReplaceSource: { _, _ in })
+        #expect(!render.hasCodeDecorations)
+        #expect(!scansCodeDecorations(render.text))
+        #expect(render.blockControls.count == legacyControls(render.text).count)
+    }
+
+    @Test("repeated renders across a selection change produce equal text")
+    func repeatedRendersAreEqual() {
+        let source = "- one\n  - two **bold *both***\n- three *it*\n\n`code`"
+        let analysis = MarkdownAnalysis(source: source)
+        let presentation = EditorPresentation()
+        func render(_ location: Int) -> NSAttributedString {
+            presentation.render(analysis: analysis, selection: NSRange(location: location, length: 0), documentURL: nil, revealAll: false, onReplaceSource: { _, _ in }).text
+        }
+        let first = render(0)
+        _ = render(8)
+        #expect(render(0).isEqual(to: first))
+        #expect(EditorPresentation().render(analysis: analysis, selection: NSRange(location: 0, length: 0), documentURL: nil, revealAll: false, onReplaceSource: { _, _ in }).text.isEqual(to: first))
+    }
 }

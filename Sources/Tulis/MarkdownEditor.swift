@@ -70,7 +70,7 @@ struct MarkdownEditor: NSViewRepresentable {
         private let presentation = EditorPresentation()
         private var projection: MarkdownProjection?
         private var analysisCache: (revision: UInt64, analysis: MarkdownAnalysis)?
-        private var lastRenderKey: String?
+        private(set) var lastRenderKey: String?
         private var isApplyingProjection = false
         private var isComposing = false
         private var isCancellingMarkedText = false
@@ -81,28 +81,44 @@ struct MarkdownEditor: NSViewRepresentable {
 
         private var liveCellEdit: (originalRange: NSRange, range: NSRange, revision: UInt64, changed: Bool)?
 
+        /// Current range of a table cell session's table, shared with its single undo step.
+        private final class SessionRange {
+            var range: NSRange
+            init(_ range: NSRange) { self.range = range }
+        }
+        private var liveCellUndoRange: SessionRange?
+
+        /// Shows modal alerts; replaceable so tests never block on a real modal.
+        var presentAlert: (NSAlert) -> NSApplication.ModalResponse = { $0.runModal() }
+        /// Total UTF-16 units held by registered undo payloads (replacement + replaced fragment).
+        private(set) var undoPayloadUTF16Units = 0
+
         func beginTableCellEditing(_ range: NSRange) -> Bool {
             guard !isMarkedTextActive, projection?.analysis.source == source,
                   range.location >= 0, NSMaxRange(range) <= source.utf16.count else { return false }
             liveCellEdit = (range, range, sourceRevision, false)
+            liveCellUndoRange = nil
             return true
         }
 
         func publishTableCell(_ replacement: String) {
             guard var edit = liveCellEdit else { return }
-            let oldSource = source
             let newSource = (source as NSString).replacingCharacters(in: edit.range, with: replacement)
-            guard newSource != oldSource else { return }
+            guard newSource != source else { return }
             if !edit.changed {
-                let oldSelection = sourceSelection
-                textView?.undoManager?.registerUndo(withTarget: self) { target in target.restore(oldSource, selection: oldSelection) }
-                textView?.undoManager?.setActionName("Edit Sel Tabel")
+                // One undo step per session: it restores the original table fragment at the table's current range.
+                let original = (source as NSString).substring(with: edit.originalRange)
+                let sessionRange = SessionRange(edit.range)
+                liveCellUndoRange = sessionRange
+                registerUndo(replacing: original, selection: sourceSelection, rangeLength: replacement.utf16.count) { sessionRange.range }
+                textView?.undoManager?.setActionName("Edit Table Cell")
                 edit.changed = true
             }
             remapEditingBlock(from: source, to: newSource)
             source = newSource
             edit.range.length = replacement.utf16.count
             liveCellEdit = edit
+            liveCellUndoRange?.range = edit.range
             sourceRevision &+= 1
             text.wrappedValue = newSource
             // FileDocument may snapshot now. Defer projection/layout until the
@@ -168,7 +184,7 @@ struct MarkdownEditor: NSViewRepresentable {
             if editingBlockRange?.length == 0 { editingBlockRange = nil }
         }
 
-        private var sourceRevision: UInt64 = 0
+        private(set) var sourceRevision: UInt64 = 0
         private var isFindReplacementBatch = false
         private var findBatchSource: String?
         private var findBatchSelection: NSRange?
@@ -212,7 +228,7 @@ struct MarkdownEditor: NSViewRepresentable {
 
         @objc private func canvasBoundsDidChange(_ notification: Notification) {
             guard let clipView = notification.object as? NSClipView else { return }
-            textView?.needsLayout = true
+            textView?.repositionBlockControls()
             updateCanvasInsets(viewportWidth: clipView.bounds.width)
         }
 
@@ -295,6 +311,7 @@ struct MarkdownEditor: NSViewRepresentable {
             if sourceChanged {
                 textView?.finishTableCellEditing(notify: false)
                 liveCellEdit = nil
+                liveCellUndoRange = nil
                 if isMarkedTextActive { discardMarkedComposition() }
                 editingBlockRange = nil
                 pendingImageImport = nil
@@ -315,13 +332,7 @@ struct MarkdownEditor: NSViewRepresentable {
         func refresh(preserving selection: NSRange? = nil) {
             guard let view = textView, !isComposing, liveCellEdit == nil else { return }
             let currentSelection = selection ?? sourceSelection
-            let analysis: MarkdownAnalysis
-            if let cached = analysisCache, cached.revision == sourceRevision {
-                analysis = cached.analysis
-            } else {
-                analysis = MarkdownAnalysis(source: source)
-                analysisCache = (sourceRevision, analysis)
-            }
+            let analysis = currentAnalysis
             let renderKey = makeRenderKey(analysis: analysis, selection: currentSelection)
             if renderKey == lastRenderKey, let projection {
                 self.projection = projection
@@ -343,10 +354,10 @@ struct MarkdownEditor: NSViewRepresentable {
                 guard let self, self.sourceRevision == renderRevision, self.documentURL == renderURL,
                       self.assetGeneration == renderAssetGeneration else { return }
                 self.lastRenderKey = nil
-                 self.refresh()
-             }) { [weak self] range, replacement in
-                 self?.replaceSource(range, replacement, expectedRevision: renderRevision)
-             }
+                self.refresh()
+            }) { [weak self] range, replacement in
+                self?.replaceSource(range, replacement, expectedRevision: renderRevision)
+            }
             var blockControls: [EditorBlockControl] = []
             rendered.text.enumerateAttribute(.attachment, in: NSRange(location: 0, length: rendered.text.length)) { value, range, _ in
                 let preview: MarkdownBlockPreview?
@@ -383,10 +394,7 @@ struct MarkdownEditor: NSViewRepresentable {
             isApplyingProjection = true
             view.textStorage?.applyIncrementally(rendered.text)
             setDisplaySelection(currentSelection, in: rendered.projection, view: view)
-            view.typingAttributes = editingBlockRange == nil ? EditorTheme.baseAttributes : [
-                .font: EditorTheme.codeFont, .foregroundColor: NSColor.labelColor,
-                .paragraphStyle: EditorTheme.codeParagraph,
-            ]
+            view.typingAttributes = editingBlockRange == nil ? EditorTheme.baseAttributes : EditorTheme.codeBlockAttributes
             view.configureBlockControls(blockControls)
             view.configureBlockEditing(location: revealAll ? nil : editingBlockRange.flatMap {
                 rendered.projection.displayRange(forSourceRange: NSRange(location: $0.location, length: 0))?.location
@@ -414,17 +422,29 @@ struct MarkdownEditor: NSViewRepresentable {
             }
         }
 
+        /// Cached parse of `source`; reparsed only after the source changed.
+        private var currentAnalysis: MarkdownAnalysis {
+            if let cached = analysisCache, cached.revision == sourceRevision { return cached.analysis }
+            let analysis = MarkdownAnalysis(source: source)
+            analysisCache = (sourceRevision, analysis)
+            return analysis
+        }
+
+        /// Only constructs that can change the projection when activated take part in the key.
         private func makeRenderKey(analysis: MarkdownAnalysis, selection: NSRange) -> String {
             func active(_ range: NSRange) -> Bool {
                 if selection.length > 0 { return NSIntersectionRange(range, selection).length > 0 }
                 return selection.location >= range.location && selection.location <= NSMaxRange(range)
             }
-            let activeBlocks = analysis.blocks.filter { active($0.range) }.map(\.id)
-            let activeImages = analysis.images.indices.filter { active(analysis.images[$0].range) }
-            let activeTables = analysis.tables.indices.filter { active(analysis.tables[$0].range) }
-            let activeTasks = analysis.listItems.filter { $0.checkboxRange != nil && active($0.range) }.map(\.id)
-            let activeRules = analysis.thematicBreaks.indices.filter { active(analysis.thematicBreaks[$0]) }
-            return "\(editingBlockRange?.description ?? "")|\(sourceRevision)|\(documentURL?.absoluteString ?? "")|\(revealAll)|\(activeBlocks)|\(activeImages)|\(activeTables)|\(activeTasks)|\(activeRules)"
+            var key = "\(editingBlockRange?.description ?? "")|\(sourceRevision)|\(documentURL?.absoluteString ?? "")|\(revealAll)"
+            func append(_ tag: String, _ id: Int) { key += "|\(tag)\(id)" }
+            let revealing = analysis.revealingBlockIDs
+            for block in analysis.blocks where revealing.contains(block.id) && active(block.range) { append("b", block.id) }
+            for item in analysis.listItems where active(item.range) { append("l", item.id) }
+            for (index, image) in analysis.images.enumerated() where active(image.range) { append("i", index) }
+            for (index, table) in analysis.tables.enumerated() where active(table.range) { append("t", index) }
+            for (index, rule) in analysis.thematicBreaks.enumerated() where active(rule) { append("r", index) }
+            return key
         }
 
         private var sourceSelection: NSRange {
@@ -467,6 +487,8 @@ struct MarkdownEditor: NSViewRepresentable {
             guard let range = markedSourceRange else { return }
             markedSourceRange = nil
             isComposing = false
+            // AppKit unmarks before Undo/Redo runs; the composition is dropped, not committed into history.
+            if let manager = textView?.undoManager, manager.isUndoing || manager.isRedoing { return }
             let edit = TextEdit(range: range, replacement: value)
             let selection = NSRange(location: range.location + value.utf16.count, length: 0)
             if let pending = pendingImageImport {
@@ -566,8 +588,7 @@ struct MarkdownEditor: NSViewRepresentable {
                 let newRange = NSRange(location: table.range.location, length: replacement.utf16.count)
                 let caret = min(postEditLength, NSMaxRange(newRange))
                 updatedSelection = NSRange(location: caret, length: 0)
-            } else if let item = projection.analysis.listItems.first(where: { $0.checkboxRange == range }) {
-                _ = item
+            } else if projection.analysis.listItems.contains(where: { $0.checkboxRange == range }) {
                 // Keep the caret where it was, mapped through the edit; inside the marker means just after it.
                 let delta = (replacement as NSString).length - range.length
                 let previous = sourceSelection
@@ -590,11 +611,7 @@ struct MarkdownEditor: NSViewRepresentable {
                 apply(TextEdit(range: selection, replacement: value), selection: NSRange(location: selection.location + value.utf16.count, length: 0))
                 return true
             }
-            if let transaction = MarkdownEditing.typedText(value, source: source, selection: selection),
-               !transaction.edits.isEmpty {
-                apply(transaction)
-                return true
-            } else if let transaction = MarkdownEditing.typedText(value, source: source, selection: selection), transaction.edits.isEmpty {
+            if let transaction = MarkdownEditing.typedText(value, source: source, selection: selection) {
                 apply(transaction)
                 return true
             }
@@ -614,13 +631,13 @@ struct MarkdownEditor: NSViewRepresentable {
                 return true
             }
             if command == #selector(NSResponder.insertNewline(_:)) {
-                if let transaction = MarkdownEditing.command(.newline, source: source, selection: selection) { apply(transaction) }
+                if let transaction = MarkdownEditing.command(.newline, source: source, selection: selection, analysis: currentAnalysis) { apply(transaction) }
                 else { apply(TextEdit(range: selection, replacement: "\n"), selection: NSRange(location: selection.location + 1, length: 0)) }
                 return true
             }
             if selection.length == 0,
                command == #selector(NSResponder.deleteBackward(_:)) || command == #selector(NSResponder.deleteForward(_:)) {
-                let analysis = analysisCache?.revision == sourceRevision ? analysisCache!.analysis : MarkdownAnalysis(source: source)
+                let analysis = currentAnalysis
                 let backward = command == #selector(NSResponder.deleteBackward(_:))
                 if let checkboxRange = analysis.listItems.compactMap(\.checkboxRange).first(where: { range in
                     selection.location == (backward ? NSMaxRange(range) : range.location)
@@ -645,13 +662,13 @@ struct MarkdownEditor: NSViewRepresentable {
                 return true
             }
             if command == #selector(NSResponder.insertTab(_:)) || command == #selector(NSResponder.insertBacktab(_:)) {
-                let analysis = analysisCache?.revision == sourceRevision ? analysisCache!.analysis : MarkdownAnalysis(source: source)
+                let analysis = currentAnalysis
                 let inList = analysis.listItems.contains { item in
                     selection.length == 0
                         ? selection.location >= item.range.location && selection.location <= NSMaxRange(item.range)
                         : NSIntersectionRange(selection, item.range).length > 0
                 }
-                if let transaction = MarkdownEditing.command(command == #selector(NSResponder.insertTab(_:)) ? .indent : .outdent, source: source, selection: selection) {
+                if let transaction = MarkdownEditing.command(command == #selector(NSResponder.insertTab(_:)) ? .indent : .outdent, source: source, selection: selection, analysis: analysis) {
                     apply(transaction)
                     return true
                 }
@@ -688,7 +705,7 @@ struct MarkdownEditor: NSViewRepresentable {
 
         func perform(_ command: MarkdownCommand) {
             textView?.finishTableCellEditing()
-            guard let transaction = MarkdownEditing.command(command, source: source, selection: sourceSelection) else { return }
+            guard let transaction = MarkdownEditing.command(command, source: source, selection: sourceSelection, analysis: currentAnalysis) else { return }
             apply(transaction)
         }
 
@@ -701,7 +718,7 @@ struct MarkdownEditor: NSViewRepresentable {
             let sourceRange = sourceRange(forDisplayRange: selection, projection: projection)
             guard let documentURL else {
                 let alert = NSAlert(); alert.messageText = "Save this document before adding an image."; alert.addButton(withTitle: "Save…"); alert.addButton(withTitle: "Cancel")
-                if alert.runModal() == .alertFirstButtonReturn {
+                if presentAlert(alert) == .alertFirstButtonReturn {
                     if let document = textView?.window.flatMap({ NSDocumentController.shared.document(for: $0) }) {
                         // Armed only once the save actually succeeds (see document(_:didSave:contextInfo:)).
                         pendingSaveImport = (data, ext, sourceRange)
@@ -719,7 +736,7 @@ struct MarkdownEditor: NSViewRepresentable {
                 presentation.invalidateAssets()
                 apply(TextEdit(range: sourceRange, replacement: asset.markdown), selection: NSRange(location: sourceRange.location + asset.markdown.utf16.count, length: 0))
             } catch {
-                let alert = NSAlert(); alert.messageText = "Could not add this image."; alert.informativeText = "The document was left unchanged."; alert.runModal()
+                let alert = NSAlert(); alert.messageText = "Could not add this image."; alert.informativeText = "The document was left unchanged."; _ = presentAlert(alert)
             }
         }
 
@@ -783,10 +800,9 @@ struct MarkdownEditor: NSViewRepresentable {
         }
 
         private func commit(_ newSource: String, selection: NSRange, previousSelection: NSRange? = nil) {
-            guard newSource != source, let manager = textView?.undoManager else { return }
-            let oldSource = source, oldSelection = previousSelection ?? sourceSelection
-            manager.registerUndo(withTarget: self) { target in target.restore(oldSource, selection: oldSelection) }
-            manager.setActionName("Edit Markdown")
+            guard let change = SourceDiff.change(from: source, to: newSource), textView?.undoManager != nil else { return }
+            registerUndo(change.inverse, selection: previousSelection ?? sourceSelection)
+            textView?.undoManager?.setActionName("Edit Markdown")
             remapEditingBlock(from: source, to: newSource)
             source = newSource
             sourceRevision &+= 1
@@ -794,15 +810,32 @@ struct MarkdownEditor: NSViewRepresentable {
             refresh(preserving: selection)
         }
 
-        private func restore(_ value: String, selection: NSRange) {
+        /// Registers an undo step that applies `edit` and restores `selection`.
+        private func registerUndo(_ edit: TextEdit, selection: NSRange) {
+            registerUndo(replacing: edit.replacement, selection: selection, rangeLength: edit.range.length) { edit.range }
+        }
+
+        private func registerUndo(replacing replacement: String, selection: NSRange, rangeLength: Int, range: @escaping () -> NSRange) {
+            undoPayloadUTF16Units += replacement.utf16.count + rangeLength
+            textView?.undoManager?.registerUndo(withTarget: self) { target in
+                target.restore(applying: TextEdit(range: range(), replacement: replacement), selection: selection)
+            }
+        }
+
+        /// Applies an undo/redo edit and registers its inverse, so history only ever holds fragments.
+        private func restore(applying edit: TextEdit, selection: NSRange) {
             let cell = textView?.activeTableCell
             let cellSelection = cell?.textView.selectedRange()
             textView?.finishTableCellEditing(notify: false)
             liveCellEdit = nil
-            let previous = source, previousSelection = sourceSelection
-            textView?.undoManager?.registerUndo(withTarget: self) { target in target.restore(previous, selection: previousSelection) }
-            remapEditingBlock(from: source, to: value)
-            source = value; sourceRevision &+= 1; text.wrappedValue = value
+            guard let result = EditTransaction(edits: [edit], selection: selection).apply(to: source) else { return }
+            let fragment = (source as NSString).substring(with: edit.range)
+            registerUndo(TextEdit(range: NSRange(location: edit.range.location, length: edit.replacement.utf16.count),
+                                  replacement: fragment), selection: sourceSelection)
+            remapEditingBlock(from: source, to: result.source)
+            source = result.source
+            sourceRevision &+= 1
+            text.wrappedValue = result.source
             refresh(preserving: selection)
             if let cell {
                 textView?.beginTableCellEditing(sourceLocation: cell.sourceLocation, row: cell.row, column: cell.column, selection: cellSelection)

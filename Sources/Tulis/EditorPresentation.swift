@@ -2,6 +2,16 @@ import AppKit
 import ImageIO
 import TulisCore
 
+/// Everything the editor needs from one render pass.
+struct EditorRender {
+    let projection: MarkdownProjection
+    let text: NSAttributedString
+    /// Table and block (image/code) attachments in display order, as the editor's overlay controls need them.
+    let blockControls: [EditorBlockControl]
+    /// True when any code block or inline code decoration attribute was applied (may be conservatively true).
+    let hasCodeDecorations: Bool
+}
+
 /// Builds the native attributed display from canonical Markdown source.
 @MainActor
 final class EditorPresentation {
@@ -29,6 +39,12 @@ final class EditorPresentation {
     private var imageStates: [AssetKey: ImageState] = [:]
     private var codeTokenCache: [CodeTokenKey: [CodeToken]] = [:]
     private var tableModelCache: [String: MarkdownTable] = [:]
+    private struct FontTraitKey: Hashable {
+        let font: NSFont
+        let bold: Bool
+    }
+    private var fontTraitCache: [FontTraitKey: NSFont] = [:]
+    private var listParagraphs: [Int: NSParagraphStyle] = [:]
     private var pendingAssetRefresh: (() -> Void)?
     /// Decoded thumbnails stay strongly held while the current analysis references
     /// them, so an in-use image can never be evicted and re-requested.
@@ -66,7 +82,7 @@ final class EditorPresentation {
         onEditBlock: ((NSRange) -> Void)? = nil,
         onAssetsReady: @escaping () -> Void = {},
         onReplaceSource: @escaping (NSRange, String) -> Void
-    ) -> (projection: MarkdownProjection, text: NSAttributedString) {
+    ) -> EditorRender {
         pendingAssetRefresh = onAssetsReady
         if statCacheDocumentURL != documentURL {
             statCacheDocumentURL = documentURL
@@ -130,9 +146,11 @@ final class EditorPresentation {
         )
 
         let result = NSMutableAttributedString(string: projection.string, attributes: EditorTheme.baseAttributes)
+        var hasCodeDecorations = false
         for span in analysis.spans where span.kind != .syntaxMarker {
             guard let range = projection.displayRange(forSourceRange: span.range), range.length > 0,
                   NSMaxRange(range) <= result.length else { continue }
+            if span.kind == .codeBlock || span.kind == .inlineCode { hasCodeDecorations = true }
             apply(span.kind, range: range, codeBlockID: span.kind == .codeBlock ? span.range.location : nil, to: result)
         }
         // Only visible marker glyphs are dimmed; a hidden marker maps to a zero-length boundary.
@@ -146,17 +164,11 @@ final class EditorPresentation {
             let itemLine = sourceText.lineRange(for: NSRange(location: item.markerRange.location, length: 0))
             guard let range = projection.displayRange(forSourceRange: itemLine), range.length > 0,
                   NSMaxRange(range) <= result.length else { continue }
-            let paragraph = (EditorTheme.bodyParagraph.mutableCopy() as? NSMutableParagraphStyle) ?? NSMutableParagraphStyle()
-            let indentation = CGFloat(item.depth) * 20
-            // The projection already inserts a small depth prefix on the marker line;
-            // use the paragraph indent for wrapped lines to keep both aligned.
-            paragraph.firstLineHeadIndent = 0
-            paragraph.headIndent = indentation + 18
-            result.addAttribute(.paragraphStyle, value: paragraph, range: range)
+            result.addAttribute(.paragraphStyle, value: listParagraph(depth: item.depth), range: range)
         }
 
         applyCodeTokens(analysis: analysis, projection: projection, to: result)
-        applyAttachments(
+        let blockControls = applyAttachments(
             analysis: analysis,
             projection: projection,
             validTables: validTables,
@@ -168,14 +180,13 @@ final class EditorPresentation {
             to: result
         )
         if let editingBlockRange, let range = projection.displayRange(forSourceRange: editingBlockRange), range.length > 0 {
-            result.setAttributes([.font: EditorTheme.codeFont, .foregroundColor: NSColor.labelColor,
-                                  .paragraphStyle: EditorTheme.codeParagraph], range: range)
+            result.setAttributes(EditorTheme.codeBlockAttributes, range: range)
             let firstLine = (result.string as NSString).lineRange(for: NSRange(location: range.location, length: 0))
             let paragraph = EditorTheme.codeParagraph.mutableCopy() as! NSMutableParagraphStyle
             paragraph.paragraphSpacingBefore = 34
             result.addAttribute(.paragraphStyle, value: paragraph, range: firstLine)
         }
-        return (projection, result)
+        return EditorRender(projection: projection, text: result, blockControls: blockControls, hasCodeDecorations: hasCodeDecorations)
     }
 
     private func apply(_ kind: MarkdownSpan.Kind, range: NSRange, codeBlockID: Int?, to text: NSMutableAttributedString) {
@@ -186,9 +197,9 @@ final class EditorPresentation {
                 .paragraphStyle: EditorTheme.headingParagraph(level: level),
             ], range: range)
         case .strong:
-            transformFont(in: text, range: range) { NSFontManager.shared.convert($0, toHaveTrait: .boldFontMask) }
+            transformFont(in: text, range: range, bold: true)
         case .emphasis:
-            transformFont(in: text, range: range) { NSFontManager.shared.convert($0, toHaveTrait: .italicFontMask) }
+            transformFont(in: text, range: range, bold: false)
         case .strikethrough:
             text.addAttribute(.strikethroughStyle, value: NSUnderlineStyle.single.rawValue, range: range)
         case .inlineCode:
@@ -217,7 +228,7 @@ final class EditorPresentation {
                 let sourceRange = NSRange(location: code.contentRange.location + token.range.location, length: token.range.length)
                 guard let range = projection.displayRange(forSourceRange: sourceRange), range.length > 0,
                       NSMaxRange(range) <= text.length else { continue }
-                text.addAttribute(.foregroundColor, value: tokenColor(token.kind), range: range)
+                text.addAttribute(.foregroundColor, value: EditorTheme.codeTokenColor(token.kind), range: range)
             }
         }
         codeTokenCache = codeTokenCache.filter { usedCodeTokenKeys.contains($0.key) }
@@ -239,7 +250,8 @@ final class EditorPresentation {
         return tokens
     }
 
-    private func applyAttachments(analysis: MarkdownAnalysis, projection: MarkdownProjection, validTables: [(NSRange, MarkdownTable)?], tableSessionsByID: [Int: MarkdownTableSession], imageURLs: [Int: URL], decodedImages: [Int: NSImage], onReplaceSource: @escaping (NSRange, String) -> Void, onEditBlock: ((NSRange) -> Void)?, to text: NSMutableAttributedString) {
+    private func applyAttachments(analysis: MarkdownAnalysis, projection: MarkdownProjection, validTables: [(NSRange, MarkdownTable)?], tableSessionsByID: [Int: MarkdownTableSession], imageURLs: [Int: URL], decodedImages: [Int: NSImage], onReplaceSource: @escaping (NSRange, String) -> Void, onEditBlock: ((NSRange) -> Void)?, to text: NSMutableAttributedString) -> [EditorBlockControl] {
+        var controls: [EditorBlockControl] = []
         var blocks: [String: MarkdownBlockAttachment] = [:]
         var tasks: [Int: MarkdownTaskAttachment] = [:]
         var tables: [Int: MarkdownTableAttachment] = [:]
@@ -268,10 +280,11 @@ final class EditorPresentation {
                 let image = decodedImages[imageID]
                 let key = "image:\(imageID):\(info.destination):\(info.alt):\(image.map { ObjectIdentifier($0).hashValue } ?? 0)"
                 let attachment = blockAttachments[key] ?? MarkdownBlockAttachment(
-                    preview: MarkdownBlockPreview(content: .image(image, alt: info.alt, status: "Gambar belum tersedia. Edit untuk memeriksa path."), onEdit: {}), sourceRange: segment.sourceRange)
+                    preview: MarkdownBlockPreview(content: .image(image, alt: info.alt, status: "Image not available. Edit to check the path."), onEdit: {}), sourceRange: segment.sourceRange)
                 attachment.sourceRange = segment.sourceRange
                 attachment.preview.onEdit = { onEditBlock?(segment.sourceRange) }
                 blocks[key] = attachment
+                controls.append(EditorBlockControl(identity: ObjectIdentifier(attachment), location: segment.displayRange.location, preview: attachment.preview, table: nil))
                 native = attachment
             case .code(let codeID):
                 let code = analysis.codeBlocks[codeID]
@@ -282,6 +295,7 @@ final class EditorPresentation {
                 attachment.sourceRange = segment.sourceRange
                 attachment.preview.onEdit = { onEditBlock?(segment.sourceRange) }
                 blocks[key] = attachment
+                controls.append(EditorBlockControl(identity: ObjectIdentifier(attachment), location: segment.displayRange.location, preview: attachment.preview, table: nil))
                 native = attachment
             case .image(let imageID):
                 guard imageURLs[imageID] != nil, let image = decodedImages[imageID] else { continue }
@@ -301,6 +315,7 @@ final class EditorPresentation {
                 }
                 table.preview.onEdit = { onEditBlock?(segment.sourceRange) }
                 tables[tableID] = table
+                controls.append(EditorBlockControl(identity: ObjectIdentifier(table), location: segment.displayRange.location, preview: table.preview, table: table))
                 native = table
             case .thematicBreak:
                 let ordinal = rules.count
@@ -325,26 +340,33 @@ final class EditorPresentation {
         tableAttachments = tables
         imageAttachments = images
         ruleAttachments = rules
+        return controls
     }
 
-    private func transformFont(in text: NSMutableAttributedString, range: NSRange, _ transform: (NSFont) -> NSFont) {
+    private func transformFont(in text: NSMutableAttributedString, range: NSRange, bold: Bool) {
         text.enumerateAttribute(.font, in: range) { value, subrange, _ in
             let current = value as? NSFont ?? EditorTheme.bodyFont
-            text.addAttribute(.font, value: transform(current).withSize(current.pointSize), range: subrange)
+            let key = FontTraitKey(font: current, bold: bold)
+            let converted: NSFont
+            if let cached = fontTraitCache[key] {
+                converted = cached
+            } else {
+                converted = NSFontManager.shared.convert(current, toHaveTrait: bold ? .boldFontMask : .italicFontMask).withSize(current.pointSize)
+                fontTraitCache[key] = converted
+            }
+            text.addAttribute(.font, value: converted, range: subrange)
         }
     }
 
-    private func tokenColor(_ kind: CodeToken.Kind) -> NSColor {
-        switch kind {
-        case .keyword: return .systemPurple
-        case .string: return .systemRed
-        case .comment: return .secondaryLabelColor
-        case .number: return .systemOrange
-        case .type: return .systemTeal
-        case .function: return .systemBlue
-        case .property: return .systemIndigo
-        case .operator: return .secondaryLabelColor
-        }
+    private func listParagraph(depth: Int) -> NSParagraphStyle {
+        if let cached = listParagraphs[depth] { return cached }
+        let paragraph = (EditorTheme.bodyParagraph.mutableCopy() as? NSMutableParagraphStyle) ?? NSMutableParagraphStyle()
+        // The projection already inserts a small depth prefix on the marker line;
+        // use the paragraph indent for wrapped lines to keep both aligned.
+        paragraph.firstLineHeadIndent = 0
+        paragraph.headIndent = CGFloat(depth) * 20 + 18
+        listParagraphs[depth] = paragraph
+        return paragraph
     }
 
     private func resolvedAssetKey(_ url: URL) -> AssetKey? {
