@@ -1,0 +1,46 @@
+#!/usr/bin/env bash
+# Opens files in Tulis from the terminal: tulis [file ...]
+# A missing file is created empty first, because the document system can only open
+# existing files. With no arguments it just launches Tulis.
+set -euo pipefail
+
+BUNDLE_ID="com.dityath.Tulis"
+
+usage() {
+  cat <<'EOF'
+Usage: tulis [file ...]
+
+Open Markdown or text files in Tulis. Files that don't exist yet are created empty.
+With no files, launches Tulis.
+EOF
+}
+
+files=()
+options_done=false
+for arg in "$@"; do
+  if [[ "$options_done" == false ]]; then
+    case "$arg" in
+      -h|--help) usage; exit 0 ;;
+      --) options_done=true; continue ;;
+      -*) echo "tulis: unknown option: $arg" >&2; usage >&2; exit 2 ;;
+    esac
+  fi
+  if [[ -d "$arg" ]]; then
+    echo "tulis: $arg is a directory; Tulis opens files" >&2
+    exit 1
+  fi
+  if [[ ! -e "$arg" ]]; then
+    if [[ ! -d "$(dirname -- "$arg")" ]]; then
+      echo "tulis: no such directory: $(dirname -- "$arg")" >&2
+      exit 1
+    fi
+    : > "$arg"
+  fi
+  # Absolute paths: `open` has no `--`, so a name starting with "-" must not be bare.
+  files+=("$(cd "$(dirname -- "$arg")" && pwd)/$(basename -- "$arg")")
+done
+
+if [[ ${#files[@]} -eq 0 ]]; then
+  exec open -b "$BUNDLE_ID"
+fi
+exec open -b "$BUNDLE_ID" "${files[@]}"

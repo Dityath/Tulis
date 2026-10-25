@@ -18,7 +18,13 @@ scripts/test.sh                 # run tests
 scripts/perf.sh                 # large-document typing baseline (runs one suite alone)
 scripts/bundle.sh               # build build/Tulis.app (release)
 open build/Tulis.app
+scripts/install.sh              # build, install to /Applications, link `tulis` into ~/.local/bin
 ```
+
+After installing, open files from the terminal with `tulis notes.md` (several files
+work too). A file that doesn't exist yet is created empty; `tulis` alone launches the
+app. Pass another directory to link the command elsewhere, for example
+`scripts/install.sh /usr/local/bin`. Quit Tulis before reinstalling.
 
 The bundle is ad-hoc signed for local use. For build options, focused tests, and
 packaging details, see the [development guide](docs/development.md).

@@ -20,6 +20,9 @@ mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources"
 cp "$BIN_DIR/Tulis" "$APP/Contents/MacOS/Tulis"
 cp Support/Info.plist "$APP/Contents/Info.plist"
 cp Support/Tulis.icns "$APP/Contents/Resources/Tulis.icns"
+# Command-line launcher; scripts/install.sh links it into PATH.
+cp scripts/tulis "$APP/Contents/Resources/tulis"
+chmod +x "$APP/Contents/Resources/tulis"
 # macOS 26 shows icons that are not in its asset format inside a gray plate. Compile
 # the Icon Composer icon when Xcode's actool is available; Info.plist names it via
 # CFBundleIconName and keeps Tulis.icns as the fallback.

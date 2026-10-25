@@ -34,7 +34,8 @@ open build/Tulis.app
 ```
 
 The bundle script defaults to release. It copies the executable, `Info.plist`,
-and icon resources into `build/Tulis.app`, then applies an ad-hoc signature.
+icon resources, and the `tulis` command-line launcher (`scripts/tulis`) into
+`build/Tulis.app`, then applies an ad-hoc signature.
 It replaces the previous bundle at that path. It does not notarize, create an
 installer, or publish a release.
 
@@ -48,6 +49,12 @@ scripts/bundle.sh release --scratch-path /path/to/build-cache
 Additional arguments are forwarded to `swift build`; the final app remains in
 `build/Tulis.app`. Fully quit the running app before opening a rebuilt bundle.
 See the [icon guide](../Support/Icons/README.md) for asset regeneration.
+
+To use the build daily, `scripts/install.sh [bin-dir]` runs the bundle script, copies
+the app into `/Applications`, registers it with Launch Services, and links
+`tulis` into `bin-dir` (default `~/.local/bin`). `tulis file.md` opens files through
+`open -b com.dityath.Tulis`, creating missing files empty first; it rejects
+directories.
 
 ## Run tests
 
