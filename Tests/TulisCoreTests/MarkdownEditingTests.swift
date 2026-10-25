@@ -173,3 +173,72 @@ private func applied(_ transaction: EditTransaction?, to source: String) -> (Str
                 == MarkdownEditing.command(command, source: source, selection: selection, analysis: cached))
     }
 }
+
+// MARK: - lines(in:selection:) differential tests
+
+/// Base-commit behavior: scan every line, then filter by selection.
+private func referenceLines(_ source: String, _ selection: NSRange) -> [MarkdownEditing.Line]? {
+    let ns = source as NSString
+    guard selection.location >= 0, selection.length >= 0, selection.location + selection.length <= ns.length else { return nil }
+    var all: [MarkdownEditing.Line] = []
+    var start = 0
+    while start < ns.length {
+        let full = ns.lineRange(for: NSRange(location: start, length: 0))
+        var contentEnd = NSMaxRange(full)
+        while contentEnd > full.location, ns.character(at: contentEnd - 1) == 0x0A || ns.character(at: contentEnd - 1) == 0x0D { contentEnd -= 1 }
+        all.append(.init(start: full.location, end: NSMaxRange(full), contentEnd: contentEnd,
+                         text: ns.substring(with: NSRange(location: full.location, length: contentEnd - full.location))))
+        start = NSMaxRange(full)
+    }
+    if ns.length == 0 || ns.character(at: ns.length - 1) == 0x0A {
+        all.append(.init(start: ns.length, end: ns.length, contentEnd: ns.length, text: ""))
+    }
+    return all.filter {
+        if selection.length == 0 {
+            return ($0.start <= selection.location && selection.location < $0.end)
+                || (selection.location == $0.start && $0.start == $0.end)
+                || (selection.location == ns.length && $0.end == selection.location)
+        }
+        return $0.start < NSMaxRange(selection) && $0.end > selection.location
+    }
+}
+
+@Test func localLineSelectionMatchesFullScanForEverySelection() {
+    let documents = ["", "\n", "a", "a\n", "a\nb", "a\nb\n", "- a\n- b\n", "- a\r\n- b\r\n", "a\r\nb", "a\rb\r", "\n\n", "\r\n",
+                     "🙂a\n😀\nb", "1. x\n2. y\n", "x\n\n\ny"]
+    for document in documents {
+        let length = (document as NSString).length
+        for location in 0...length {
+            for selectionLength in 0...(length - location) {
+                let selection = NSRange(location: location, length: selectionLength)
+                #expect(MarkdownEditing.lines(in: document, selection: selection) == referenceLines(document, selection),
+                        "document \(document.debugDescription) selection \(selection)")
+            }
+        }
+    }
+    #expect(MarkdownEditing.lines(in: "abc", selection: NSRange(location: 2, length: 5)) == nil)
+    #expect(MarkdownEditing.lines(in: "abc", selection: NSRange(location: NSNotFound, length: 0)) == nil)
+}
+
+@Test func selectAllHeadingSkipsTrailingEmptyLine() {
+    let source = "a\nb\n"
+    let result = applied(MarkdownEditing.command(.heading(1), source: source, selection: NSRange(location: 0, length: 4)), to: source)
+    #expect(result?.0 == "# a\n# b\n")
+}
+
+@Test func caretAtEndOfTextUsesLastRealLineFirst() {
+    let source = "- a\n"
+    let lines = MarkdownEditing.lines(in: source, selection: NSRange(location: 4, length: 0))
+    #expect(lines?.map(\.text) == ["- a", ""])
+    let toggled = applied(MarkdownEditing.command(.toggleTask, source: source, selection: NSRange(location: 4, length: 0)), to: source)
+    #expect(toggled?.0 == "- [ ] a\n")
+}
+
+@Test func mismatchedAnalysisIsIgnored() {
+    let source = "- a\n"
+    let stale = MarkdownAnalysis(source: "- [ ] a much longer stale document\n- b\n- c\n")
+    let direct = applied(MarkdownEditing.command(.toggleTask, source: source, selection: NSRange(location: 0, length: 0)), to: source)
+    let withStale = applied(MarkdownEditing.command(.toggleTask, source: source, selection: NSRange(location: 0, length: 0), analysis: stale), to: source)
+    #expect(direct?.0 == "- [ ] a\n")
+    #expect(withStale?.0 == direct?.0)
+}

@@ -213,12 +213,16 @@ class MarkdownPreviewAttachment: NSTextAttachment {
 
 @MainActor
 private final class MarkdownBlockPreviewView: NSView {
-    let preview: MarkdownBlockPreview
+    /// Standalone views (with controls) own their preview; the cached drawing view is owned
+    /// by the preview and only references it weakly to avoid a retain cycle.
+    private let ownedPreview: MarkdownBlockPreview?
+    private weak var weakPreview: MarkdownBlockPreview?
     private let toolbar: EditorBlockToolbar?
     override var isFlipped: Bool { true }
 
     init(preview: MarkdownBlockPreview, width: CGFloat, showsControls: Bool = true) {
-        self.preview = preview
+        ownedPreview = showsControls ? preview : nil
+        weakPreview = preview
         toolbar = showsControls ? EditorBlockToolbar(preview: preview) : nil
         super.init(frame: CGRect(x: 0, y: 0, width: width, height: preview.height(width: width)))
         if let toolbar { addSubview(toolbar) }
@@ -233,6 +237,7 @@ private final class MarkdownBlockPreviewView: NSView {
 
     override func draw(_ dirtyRect: NSRect) {
         super.draw(dirtyRect)
+        guard let preview = weakPreview else { return }
         let top = MarkdownBlockPreview.toolbarHeight
         switch preview.content {
         case .table:

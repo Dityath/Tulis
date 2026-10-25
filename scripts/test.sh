@@ -5,7 +5,7 @@
 set -uo pipefail
 cd "$(dirname "$0")/.."
 
-log=$(mktemp)
+log=$(mktemp) || { echo "error: mktemp failed" >&2; exit 1; }
 trap 'rm -f "$log"' EXIT
 
 CLT_DEV=/Library/Developer/CommandLineTools/Library/Developer
@@ -22,8 +22,14 @@ status=${PIPESTATUS[0]}
 
 started=$(grep -c "Test run started" "$log" || true)
 finished=$(grep -c "Test run with" "$log" || true)
-if [ "$finished" -lt "$started" ]; then
+if [ "$status" -eq 0 ]; then
+  # Listing/help invocations never start a test run.
+  case " $* " in *" --list-tests "*|*" list "*|*" --help "*|*" -h "*) exit 0 ;; esac
+  if [ "$started" -lt 1 ] || [ "$finished" -ne "$started" ]; then
+    echo "error: $started Swift Testing run(s) started, $finished printed a summary; a test process exited early or never ran." >&2
+    exit 1
+  fi
+elif [ "$finished" -lt "$started" ]; then
   echo "error: $started Swift Testing run(s) started but only $finished printed a summary; a test process exited early." >&2
-  exit 1
 fi
 exit "$status"

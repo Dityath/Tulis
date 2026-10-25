@@ -218,4 +218,51 @@ struct UndoHistoryTests {
         h.view.setSelectedRange(NSRange(location: (h.view.string as NSString).range(of: "bold").location, length: 0))
         #expect(h.coordinator.lastRenderKey != key)
     }
+
+    @Test func redoDuringCompositionDropsItAndLeavesSourceAndViewConsistent() {
+        let h = UndoHarness("hello")
+        h.type(" world")
+        #expect(h.box.value == "hello world")
+        h.undo.undo()
+        #expect(h.box.value == "hello")
+        #expect(h.undo.canRedo)
+
+        h.view.setSelectedRange(NSRange(location: 5, length: 0))
+        // AppKit's own composition bookkeeping would clear the redo stack; keep it so Redo runs while composing.
+        h.undo.disableUndoRegistration()
+        h.view.setMarkedText("かな", selectedRange: NSRange(location: 2, length: 0), replacementRange: NSRange(location: NSNotFound, length: 0))
+        h.undo.enableUndoRegistration()
+        #expect(h.view.hasMarkedText())
+        #expect(h.undo.canRedo)
+        // AppKit unmarks the composition just before Redo runs; the coordinator must drop it, not commit it.
+        nonisolated(unsafe) let view = h.view
+        nonisolated(unsafe) let undo = h.undo
+        let observer = NotificationCenter.default.addObserver(forName: .NSUndoManagerWillRedoChange, object: h.undo, queue: nil) { _ in
+            MainActor.assumeIsolated {
+                undo.disableUndoRegistration()
+                view.unmarkText()
+                undo.enableUndoRegistration()
+            }
+        }
+        h.undo.redo()
+        NotificationCenter.default.removeObserver(observer)
+        #expect(h.box.value == "hello world")
+        #expect(h.view.string == "hello world")
+        #expect(!h.view.hasMarkedText())
+        #expect(!h.coordinator.isMarkedTextActive)
+
+        h.view.setSelectedRange(NSRange(location: 11, length: 0))
+        h.type("!")
+        #expect(h.box.value == "hello world!")
+        #expect(h.view.string == "hello world!")
+        h.undo.undo()
+        #expect(h.box.value == "hello world")
+        h.undo.undo()
+        #expect(h.box.value == "hello")
+        #expect(h.view.string == "hello")
+        h.undo.redo()
+        h.undo.redo()
+        #expect(h.box.value == "hello world!")
+        #expect(h.view.string == "hello world!")
+    }
 }

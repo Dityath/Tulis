@@ -52,7 +52,10 @@ extension MarkdownEditor.Coordinator {
         let cellSelection = cell?.textView.selectedRange()
         textView?.finishTableCellEditing(notify: false)
         liveCellEdit = nil
-        guard let result = EditTransaction(edits: [edit], selection: selection).apply(to: source) else { return }
+        guard let result = EditTransaction(edits: [edit], selection: selection).apply(to: source) else {
+            assertionFailure("Undo edit does not fit the current source")
+            return
+        }
         let fragment = (source as NSString).substring(with: edit.range)
         registerUndo(TextEdit(range: NSRange(location: edit.range.location, length: edit.replacement.utf16.count),
                               replacement: fragment), selection: sourceSelection)

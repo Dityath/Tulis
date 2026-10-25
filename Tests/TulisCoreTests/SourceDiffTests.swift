@@ -6,6 +6,14 @@ private func apply(_ edit: TextEdit, to source: String) -> String? {
     EditTransaction(edits: [edit], selection: NSRange(location: 0, length: 0)).apply(to: source)?.source
 }
 
+private func expectBoundary(_ range: NSRange, in text: String) {
+    let ns = text as NSString
+    for endpoint in [range.location, NSMaxRange(range)] where endpoint < ns.length {
+        #expect(ns.rangeOfComposedCharacterSequence(at: endpoint).location == endpoint,
+                "endpoint \(endpoint) splits a character in \(text.debugDescription)")
+    }
+}
+
 private func expectRoundTrip(_ old: String, _ new: String) {
     guard let change = SourceDiff.change(from: old, to: new) else {
         #expect((old as NSString).isEqual(to: new))
@@ -13,6 +21,8 @@ private func expectRoundTrip(_ old: String, _ new: String) {
     }
     #expect((apply(change.forward, to: old) as NSString?)?.isEqual(to: new) == true)
     #expect((apply(change.inverse, to: new) as NSString?)?.isEqual(to: old) == true)
+    expectBoundary(change.forward.range, in: old)
+    expectBoundary(change.inverse.range, in: new)
     #expect(!change.forward.replacement.contains("\u{FFFD}") || old.contains("\u{FFFD}") || new.contains("\u{FFFD}"))
     #expect(!change.inverse.replacement.contains("\u{FFFD}") || old.contains("\u{FFFD}") || new.contains("\u{FFFD}"))
 }
@@ -24,7 +34,10 @@ private func expectRoundTrip(_ old: String, _ new: String) {
         ("abcdef", "abef"), ("abcdef", "abXYef"),
         ("", "hello"), ("hello", ""), ("aaa", "aaaa"),
         ("a\r\nb", "a\nb"), ("a😀b", "a😁b"),
-        ("e\u{301}", "e\u{300}")
+        ("e\u{301}", "e\u{300}"), ("\u{E9}", "e\u{300}"), ("xe\u{301}y", "xe\u{301}\u{302}y"),
+        ("\u{1F468}\u{200D}\u{1F469}\u{200D}\u{1F467}", "\u{1F468}\u{200D}\u{1F469}\u{200D}\u{1F466}"),
+        ("a\u{1F1EE}\u{1F1E9}b", "a\u{1F1EF}\u{1F1F5}b"),
+        ("\u{1F44D}\u{1F3FB}", "\u{1F44D}\u{1F3FD}"), ("\u{1F44D}", "\u{1F44D}\u{1F3FF}")
     ]
     for (old, new) in pairs { expectRoundTrip(old, new) }
 }

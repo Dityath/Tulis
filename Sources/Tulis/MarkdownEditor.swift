@@ -56,11 +56,11 @@ struct MarkdownEditor: NSViewRepresentable {
         var source: String
         var documentURL: URL?
         weak var commandTarget: EditorCommandTarget?
-        var availabilityUpdateScheduled = false
-        var findBarObservation: NSKeyValueObservation?
-        weak var scrollView: NSScrollView?
-        var lastFindBarVisible = false
-        var lastCanvasWidth: CGFloat = 0
+        private var availabilityUpdateScheduled = false
+        private var findBarObservation: NSKeyValueObservation?
+        private weak var scrollView: NSScrollView?
+        private var lastFindBarVisible = false
+        private var lastCanvasWidth: CGFloat = 0
         var pendingImageImport: (data: Data, ext: String, range: NSRange, date: Date)?
         /// True when no NSDocument save callback confirms the save, so the import is only a best-effort fallback.
         var pendingImageImportIsUnconfirmed = false
@@ -69,7 +69,7 @@ struct MarkdownEditor: NSViewRepresentable {
         weak var textView: EditorTextView?
         let presentation = EditorPresentation()
         var projection: MarkdownProjection?
-        var analysisCache: (revision: UInt64, analysis: MarkdownAnalysis)?
+        private var analysisCache: (revision: UInt64, analysis: MarkdownAnalysis)?
         var lastRenderKey: String?
         var isApplyingProjection = false
         var isComposing = false
@@ -98,7 +98,7 @@ struct MarkdownEditor: NSViewRepresentable {
         var findBatchSource: String?
         var findBatchSelection: NSRange?
         var findBatchAllowsUndo = true
-        var assetGeneration: UInt64 = 0
+        private var assetGeneration: UInt64 = 0
         init(text: Binding<String>, documentURL: URL?, commandTarget: EditorCommandTarget? = nil) {
             self.text = text
             self.source = text.wrappedValue

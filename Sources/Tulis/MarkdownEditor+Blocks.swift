@@ -38,6 +38,7 @@ extension MarkdownEditor.Coordinator {
     func finishTableCellEditing() {
         guard let edit = liveCellEdit else { return }
         liveCellEdit = nil
+        liveCellUndoRange = nil
         refresh(preserving: NSRange(location: NSMaxRange(edit.range), length: 0))
     }
 

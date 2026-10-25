@@ -96,13 +96,15 @@ private func firstDifference(_ lhs: NSAttributedString, _ rhs: NSAttributedStrin
         let left = lhs.attributes(at: index, effectiveRange: &lhsRange)
         let right = rhs.attributes(at: index, effectiveRange: &rhsRange)
         if !(left as NSDictionary).isEqual(to: right) {
-            return "attributes differ at UTF-16 index \(index): hinted=\(left.keys.map(\.rawValue).sorted()) full=\(right.keys.map(\.rawValue).sorted())"
+            return "attributes differ at UTF-16 index \(index): differing keys \(left.keys.filter { !(left[$0] as AnyObject).isEqual(right[$0]) }.map(\.rawValue).sorted()); lhs=\(left) rhs=\(right)"
         }
         index = min(NSMaxRange(lhsRange), NSMaxRange(rhsRange))
     }
     return nil
 }
 
+// Independent of the incremental sync: a storage built wholesale from the render gets
+// the same AppKit attribute fixing (default tab stops) without going through it.
 private let mixedFixture = """
 # Mixed fixture
 
@@ -189,6 +191,10 @@ struct DirtyRangeSyncTests {
                 Issue.record("seed=0x\(String(seed, radix: 16)) step=\(step) roll=\(roll): \(difference); dirty=\(String(describing: rendered.attributeDirtyRange?.range))")
                 return
             }
+            if let difference = firstDifference(rig.hinted, NSTextStorage(attributedString: rendered.text)) {
+                Issue.record("seed=0x\(String(seed, radix: 16)) step=\(step) roll=\(roll): hinted storage differs from the rendered text: \(difference)")
+                return
+            }
             #expect(rig.full.string == rendered.text.string, "seed=0x\(String(seed, radix: 16)) step=\(step): text splice diverged")
         }
         #expect(rig.restrictedApplies > steps / 4, "The dirty-range path must actually be exercised: \(rig.restrictedApplies)/\(steps)")
@@ -219,6 +225,7 @@ struct DirtyRangeSyncTests {
         #expect(restricted)
         #expect(dirty.range.length < 1_000, "dirty=\(dirty.range) of \(rendered.text.length)")
         #expect(firstDifference(rig.hinted, rig.full) == nil)
+        #expect(firstDifference(rig.hinted, NSTextStorage(attributedString: rendered.text)) == nil)
     }
 
     @Test("an opening fence dirties the rest of the document")
@@ -238,6 +245,7 @@ struct DirtyRangeSyncTests {
         #expect(dirty.range.location > rendered.text.length / 2, "dirty=\(dirty.range) of \(rendered.text.length)")
         #expect(NSMaxRange(dirty.range) == rendered.text.length, "dirty=\(dirty.range) of \(rendered.text.length)")
         #expect(firstDifference(rig.hinted, rig.full) == nil)
+        #expect(firstDifference(rig.hinted, NSTextStorage(attributedString: rendered.text)) == nil)
     }
 
     @Test("an edit made outside the render path forces a full sync")
@@ -250,6 +258,7 @@ struct DirtyRangeSyncTests {
         #expect(rendered.attributeDirtyRange != nil)
         #expect(!restricted)
         #expect(firstDifference(rig.hinted, rig.full) == nil)
+        #expect(firstDifference(rig.hinted, NSTextStorage(attributedString: rendered.text)) == nil)
         rig.replace(rig.selection, with: "y")
         #expect(rig.render().restricted, "The chain resumes once the storage holds a known render again")
     }

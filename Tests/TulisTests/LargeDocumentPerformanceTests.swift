@@ -184,6 +184,10 @@ struct LargeDocumentPerformanceTests {
             caret = NSRange(location: min(caret.location + 1, (h.view.string as NSString).length), length: 0)
         }
 
+        #expect(
+            (h.box.value as NSString).length == (source as NSString).length + Self.warmupKeystrokes + Self.keystrokeCount,
+            "Every measured keystroke must reach the source"
+        )
         #expect(h.view.textLayoutManager != nil, "Typing switched away from TextKit 2")
         #expect(!h.box.value.contains("\u{FFFC}"), "Canonical source must stay free of attachment placeholders")
 
@@ -230,6 +234,7 @@ struct LargeDocumentPerformanceTests {
         h.layoutViewport()
 
         // Paragraph indices divisible by 29 (and not 41) are followed by a bullet list.
+        let lineCount = h.box.value.components(separatedBy: "\n").count
         let items = (15..<37).map { "Bullet entry \($0 * 29)" }
         var sample = LatencySample()
         for (index, item) in items.enumerated() {
@@ -246,6 +251,7 @@ struct LargeDocumentPerformanceTests {
             h.scroll.contentView.layoutSubtreeIfNeeded()
             let elapsed = milliseconds(from: start, to: DispatchTime.now().uptimeNanoseconds)
             #expect((h.box.value as NSString).length > before, "Enter must extend the source")
+            #expect(h.box.value.components(separatedBy: "\n").count == lineCount + index + 1, "Enter \(index) must add exactly one source line")
             if index >= Self.enterWarmup { sample.add(milliseconds: elapsed) }
         }
 
@@ -273,6 +279,9 @@ struct LargeDocumentPerformanceTests {
             let start = DispatchTime.now().uptimeNanoseconds
             h.moveCaret(to: target)
             let elapsed = milliseconds(from: start, to: DispatchTime.now().uptimeNanoseconds)
+            // Leaving the first line hides its revealed syntax, so the projection may shift; check against the paragraph's current range.
+            let landed = h.view.selectedRange()
+            #expect(landed.length == 0 && NSLocationInRange(landed.location, h.displayRange(text)), "Caret move \(index) must land inside \(text)")
             if index > 0 { sample.add(milliseconds: elapsed) }
         }
 
@@ -288,6 +297,7 @@ struct LargeDocumentPerformanceTests {
         try #require(middle.location != NSNotFound, "Middle paragraph missing from the projection")
         var caret = NSRange(location: middle.location + middle.length / 2, length: 0)
 
+        let sourceBefore = h.box.value
         let before = residentFootprintBytes()
         for _ in 0..<Self.memoryKeystrokeCount {
             h.keystroke(at: caret)
@@ -297,6 +307,19 @@ struct LargeDocumentPerformanceTests {
         let delta = (before.flatMap { b in after.map { Double(Int64($0) - Int64(b)) / 1_048_576 } }) ?? 0
 
         print("[Perf] memory after typing x\(Self.memoryKeystrokeCount): \(before.map(megabytes) ?? "unknown")MB -> \(after.map(megabytes) ?? "unknown")MB (delta \(String(format: "%.1f", delta))MB)")
-        #expect(h.box.value.contains("x"), "Typing must reach the source")
+        // Hidden syntax above the caret can shift the display by a unit or two, so the
+        // typed units need not be contiguous; they must still all land in the paragraph.
+        let result = h.box.value as NSString
+        let original = sourceBefore as NSString
+        let paragraph = original.range(of: "Paragraph 600 carries")
+        var prefix = 0
+        while prefix < original.length, original.character(at: prefix) == result.character(at: prefix) { prefix += 1 }
+        var suffix = 0
+        while suffix < original.length - prefix, original.character(at: original.length - 1 - suffix) == result.character(at: result.length - 1 - suffix) { suffix += 1 }
+        let changed = NSRange(location: prefix, length: result.length - prefix - suffix)
+        #expect(result.length == original.length + Self.memoryKeystrokeCount, "Every keystroke must reach the source")
+        #expect(paragraph.location != NSNotFound && NSLocationInRange(changed.location, paragraph), "The typed text must start inside the middle paragraph")
+        #expect(changed.length >= Self.memoryKeystrokeCount && changed.length < Self.memoryKeystrokeCount + 8, "Typing must change only the typed span: \(changed)")
+        #expect(result.substring(with: changed).filter { $0 == "x" }.count >= Self.memoryKeystrokeCount, "The typed units must be the inserted ones")
     }
 }

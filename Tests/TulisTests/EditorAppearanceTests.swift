@@ -383,7 +383,7 @@ struct EditorAppearanceTests {
         | Env **NATS_URL** | `compose.yml` pada lima service |
         | Library `github.com/nats-io/nats.go` | `go.mod` di gateway, master, dan transaction |
 
-        Catatan setelah tabel.
+        Note after the table.
         """
         for (name, appearance) in [("light", NSAppearance.Name.aqua), ("dark", .darkAqua)] {
             for width: CGFloat in [560, 960] {

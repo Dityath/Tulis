@@ -50,7 +50,7 @@ public enum MarkdownEditing {
         }
     }
 
-    private struct Line {
+    struct Line: Equatable {
         var start: Int; var end: Int; var contentEnd: Int; var text: String
         var marker: String? { Re.match(Re.marker, text).map { String(text[$0]) } }
         var task: Bool { Re.match(Re.task, text) != nil }
@@ -199,7 +199,7 @@ public enum MarkdownEditing {
     private static func toggleTask(_ source: String, _ selection: NSRange, analysis suppliedAnalysis: MarkdownAnalysis?) -> EditTransaction? {
         guard let line = lines(in: source, selection: selection)?.first,
               let marker = line.marker,
-              let item = listItem(for: line, in: suppliedAnalysis ?? MarkdownAnalysis(source: source)) else { return nil }
+              let item = listItem(for: line, in: matching(suppliedAnalysis, source)) else { return nil }
         let ns = source as NSString
         if let checkbox = item.checkboxRange {
             let wasChecked = ns.substring(with: checkbox).lowercased() == "[x]"
@@ -211,7 +211,7 @@ public enum MarkdownEditing {
     private static func newline(_ source: String, _ selection: NSRange, analysis suppliedAnalysis: MarkdownAnalysis?) -> EditTransaction? {
         guard let line = lines(in: source, selection: selection)?.first,
               let marker = line.marker else { return nil }
-        let analysis = suppliedAnalysis ?? MarkdownAnalysis(source: source)
+        let analysis = matching(suppliedAnalysis, source)
         guard listItem(for: line, in: analysis) != nil else { return nil }
         let ns = source as NSString
         let eol = ns.substring(with: NSRange(location: line.contentEnd, length: line.end - line.contentEnd))
@@ -262,7 +262,7 @@ public enum MarkdownEditing {
     private static func shiftList(_ source: String, _ selection: NSRange, out: Bool, analysis suppliedAnalysis: MarkdownAnalysis?) -> EditTransaction? {
         guard let chosen = lines(in: source, selection: selection), let first = chosen.first,
               first.marker != nil else { return nil }
-        let analysis = suppliedAnalysis ?? MarkdownAnalysis(source: source)
+        let analysis = matching(suppliedAnalysis, source)
         guard listItem(for: first, in: analysis) != nil else { return nil }
         let all = allLines(source)
         guard let index = all.firstIndex(where: { $0.start == first.start }) else { return nil }
@@ -393,25 +393,39 @@ public enum MarkdownEditing {
         return result
     }
 
-    private static func lines(in source: String, selection: NSRange) -> [Line]? {
+    /// The lines touched by `selection`, computed locally; equivalent to filtering `allLines(_:)`.
+    /// A caret selects its containing line (at end of text: the last real line plus the trailing empty line, if any);
+    /// a range selects every line it overlaps and never the trailing empty line.
+    static func lines(in source: String, selection: NSRange) -> [Line]? {
         let ns = source as NSString
-        guard valid(selection, length: ns.length) else { return nil }
-        let end = NSMaxRange(selection)
-        let first = ns.lineRange(for: NSRange(location: selection.location, length: 0))
-        let lastPosition = selection.length == 0 ? selection.location : max(selection.location, end - 1)
-        let last = ns.lineRange(for: NSRange(location: lastPosition, length: 0))
-        let range = NSRange(location: first.location, length: NSMaxRange(last) - first.location)
+        let length = ns.length
+        guard valid(selection, length: length) else { return nil }
         var result: [Line] = []
-        var start = range.location
-        while start < NSMaxRange(range) {
+        if selection.length == 0 {
+            if selection.location < length {
+                result.append(makeLine(ns, ns.lineRange(for: NSRange(location: selection.location, length: 0))))
+            } else {
+                if length > 0 { result.append(makeLine(ns, ns.lineRange(for: NSRange(location: length - 1, length: 0)))) }
+                if length == 0 || ns.character(at: length - 1) == 0x0A {
+                    result.append(Line(start: length, end: length, contentEnd: length, text: ""))
+                }
+            }
+            return result
+        }
+        let lastEnd = NSMaxRange(ns.lineRange(for: NSRange(location: NSMaxRange(selection) - 1, length: 0)))
+        var start = ns.lineRange(for: NSRange(location: selection.location, length: 0)).location
+        while start < lastEnd {
             let full = ns.lineRange(for: NSRange(location: start, length: 0))
             result.append(makeLine(ns, full))
             start = NSMaxRange(full)
         }
-        if ns.length == 0 || (ns.length > 0 && ns.character(at: ns.length - 1) == 0x0A && end == ns.length) {
-            result.append(Line(start: ns.length, end: ns.length, contentEnd: ns.length, text: ""))
-        }
         return result
+    }
+
+    /// A supplied analysis is only trusted when it was built from exactly `source`.
+    private static func matching(_ analysis: MarkdownAnalysis?, _ source: String) -> MarkdownAnalysis {
+        if let analysis, analysis.source == source { return analysis }
+        return MarkdownAnalysis(source: source)
     }
 
     private static func allLines(_ source: String) -> [Line] {
