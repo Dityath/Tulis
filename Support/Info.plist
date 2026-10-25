@@ -10,6 +10,8 @@
 	<string>com.dityath.Tulis</string>
 	<key>CFBundleExecutable</key>
 	<string>Tulis</string>
+	<key>CFBundleIconFile</key>
+	<string>Tulis.icns</string>
 	<key>CFBundlePackageType</key>
 	<string>APPL</string>
 	<key>CFBundleShortVersionString</key>

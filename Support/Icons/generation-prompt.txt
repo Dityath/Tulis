@@ -1,0 +1,7 @@
+Use case: logo-brand
+Asset type: macOS application icon and favicon for Tulis, a minimal native Markdown writing app.
+Primary request: one beautiful, extremely simple typographic icon, a single capital T.
+Style: crisp flat graphic, refined sturdy serif letterform inspired by editorial typography; quiet and legible at small sizes.
+Composition: centered large T on a clean rounded-square tile, straight-on, balanced generous padding, square image. The tile uses a neutral dark ink tone and the T a light paper tone, matching a minimal writing editor. Transparent outside the tile.
+Text (verbatim): "T"
+Constraints: one icon only; no mockup, no additional text, no pen, no notebook, no decorative objects, no gradients, no shadows, no watermark. Strong silhouette and contrast.

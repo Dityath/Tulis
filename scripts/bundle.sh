@@ -19,6 +19,7 @@ rm -rf "$APP"
 mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources"
 cp "$BIN_DIR/Tulis" "$APP/Contents/MacOS/Tulis"
 cp Support/Info.plist "$APP/Contents/Info.plist"
+cp Support/Tulis.icns "$APP/Contents/Resources/Tulis.icns"
 
 codesign --force --sign - "$APP"
 echo "Built $APP"
