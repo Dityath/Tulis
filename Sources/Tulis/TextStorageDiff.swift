@@ -75,16 +75,18 @@ extension NSTextStorage {
         let directReplacement = removedCount <= Self.maxDirectLineReplacement
             && insertedCount <= Self.maxDirectLineReplacement
 
-        var difference: CollectionDifference<String>?
+        var difference: CollectionDifference<[unichar]>?
         var oldLines: [NSRange] = []
         var newLines: [NSRange] = []
         if !directReplacement {
             // Wide multi-line edits fall back to the line diff, which keeps
-            // unchanged lines and their attachments in place.
+            // unchanged lines and their attachments in place. Lines compare as raw
+            // UTF-16: `String ==` treats canonically equivalent lines ("é" and
+            // "e\u{301}") as equal and would leave the old text in the storage.
             oldLines = Self.lineRanges(in: oldText)
             newLines = Self.lineRanges(in: newText)
-            let oldKeys = oldLines.map { oldText.substring(with: $0) }
-            let newKeys = newLines.map { newText.substring(with: $0) }
+            let oldKeys = oldLines.map { Self.units(in: oldText, range: $0) }
+            let newKeys = newLines.map { Self.units(in: newText, range: $0) }
             difference = newKeys.difference(from: oldKeys)
         }
 
@@ -197,6 +199,13 @@ extension NSTextStorage {
             location = NSMaxRange(line)
         }
         return ranges
+    }
+
+    /// The UTF-16 code units of `range`, for comparisons that must not normalize.
+    private static func units(in text: NSString, range: NSRange) -> [unichar] {
+        var units = [unichar](repeating: 0, count: range.length)
+        text.getCharacters(&units, range: range)
+        return units
     }
 }
 

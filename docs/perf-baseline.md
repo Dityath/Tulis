@@ -110,7 +110,7 @@ still has room to improve this, while `render` + `apply` account for the next ~5
 The projection-diff optimization in the next section reduced `apply-incrementally` to a
 27.42 ms median.
 
-## Hasil setelah optimasi diff proyeksi (v4)
+## Results after the projection diff optimization (v4)
 
 Previously, `TextStorageDiff` built lists of old and new lines, then ran
 `CollectionDifference` (Myers) across the entire document for every keystroke. v4 replaces
@@ -199,17 +199,21 @@ paragraphs are unchanged within run-to-run noise. Numbers come from debug test b
 
 ## How to read this
 
-- **Caret movement is healthy.** Median 0.5 ms; the ~94 ms spike occurred once and
-  is already covered by the same scroll anchoring in `docs/priority-1-verification.md`.
-- **Typing still scales linearly with document size.** After diff optimization, typing
-  takes ~141 ms per character in the 1,200-paragraph document (median), down from the
-  ~206 ms baseline. The remaining cause is the same: `Coordinator.refresh()` rebuilds
-  Markdown analysis and reprojects the entire document on every keystroke ([Incremental
-  styling](feature-gaps.md)). Stage 0 and v4 only reduced duplicate parsing and projection
-  diffing; analysis and rendering still cover the full document for each character.
-- **Memory is ≈ 100 MB** for a 237-thousand-unit UTF-16 projection with attachments and
-  TextKit structures. This is the test process footprint (runner, harness, window), not
-  the app's clean footprint.
+- **Caret movement is healthy.** Median 0.4 ms. Moves between plain paragraphs no
+  longer re-render (0.4 ms, down from ~68 ms); the single ~77 ms spike per run is a
+  move that changes which syntax is revealed, which still re-renders the document.
+- **Typing still scales linearly with document size.** After the performance & cleanup
+  pass, typing takes ~105–107 ms per character in the 1,200-paragraph document (median),
+  down from ~136 ms on `d036782` and the original ~206 ms baseline; Enter in a list
+  takes ~105 ms, down from ~207 ms. The remaining cause is the same:
+  `Coordinator.refresh()` rebuilds Markdown analysis and reprojects the entire document
+  on every keystroke ([Incremental styling](feature-gaps.md)). The passes so far removed
+  duplicate parsing, diffing, and attribute work; analysis and rendering still cover the
+  full document for each character.
+- **Memory is ≈ 52–55 MB** of process footprint for a 237-thousand-unit UTF-16
+  projection with attachments and TextKit structures (≈ 100 MB before the pass), and
+  300 keystrokes add about 11–21 MB instead of ~383 MB. This is the test process
+  footprint (runner, harness, window), not the app's clean footprint.
 - **The test ceiling guards against regressions; it is not a target.**
   `LargeDocumentPerformanceTests` uses a 400 ms ceiling for median typing and caret
   movement, loose enough to absorb machine variation while still catching order-of-

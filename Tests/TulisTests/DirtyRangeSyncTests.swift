@@ -88,7 +88,10 @@ private final class OracleRig {
 }
 
 private func firstDifference(_ lhs: NSAttributedString, _ rhs: NSAttributedString) -> String? {
-    guard lhs.string == rhs.string else { return "strings differ (\(lhs.length) vs \(rhs.length) units)" }
+    // Literal UTF-16 comparison: `String ==` treats "é" and "e\u{301}" as equal.
+    guard lhs.length == rhs.length, lhs.string.utf16.elementsEqual(rhs.string.utf16) else {
+        return "strings differ (\(lhs.length) vs \(rhs.length) units)"
+    }
     var index = 0
     while index < lhs.length {
         var lhsRange = NSRange(location: 0, length: 0)

@@ -65,6 +65,11 @@ private struct DiffEditorHarness {
     }
 }
 
+/// Literal UTF-16 equality; `String ==` treats "é" and "e\u{301}" as equal.
+private func sameUTF16(_ lhs: String, _ rhs: String) -> Bool {
+    lhs.utf16.count == rhs.utf16.count && lhs.utf16.elementsEqual(rhs.utf16)
+}
+
 @Suite("Incremental text storage diff", .serialized)
 struct TextStorageDiffTests {
     private let fuzzSeed: UInt64 = 0x7A11_5EED_1F0C_1234
@@ -140,6 +145,28 @@ struct TextStorageDiffTests {
         #expect(attachment(at: 5, in: storage) === first)
         #expect(attachment(at: 95, in: storage) === last)
         #expect(attributesMatch(storage, target, context: "fallback attachment case"))
+    }
+
+    @Test("line-diff fallback replaces canonically equivalent but different lines")
+    func fallbackReplacesCanonicallyEquivalentLines() {
+        // 70 lines exceed the direct-replacement limit, so this takes the line diff.
+        let precomposed = String(repeating: "\u{E9}\n", count: 70)
+        let decomposed = String(repeating: "e\u{301}\n", count: 70)
+        #expect(precomposed == decomposed, "Swift String equality is canonical")
+        for (old, new) in [(precomposed, decomposed), (decomposed, precomposed)] {
+            let target = attributed(new)
+            let storage = NSTextStorage(attributedString: attributed(old))
+            storage.applyIncrementally(target)
+            #expect(storage.length == target.length)
+            #expect(sameUTF16(storage.string, target.string))
+            #expect(attributesMatch(storage, target, context: "canonical-equivalence fallback"))
+        }
+        // Mixed: only some lines change normalization, the rest are kept.
+        var lines = (0..<100).map { "line-\($0)" }
+        for index in stride(from: 10, to: 90, by: 2) { lines[index] = "caf\u{E9}-\(index)" }
+        let old = lines.joined(separator: "\n")
+        let new = old.replacingOccurrences(of: "\u{E9}", with: "e\u{301}")
+        #expect(assertEquivalent(old: old, new: new))
     }
 
     @Test("an attribute range limits the attribute walk to that range and the spliced lines")
@@ -241,7 +268,7 @@ struct TextStorageDiffTests {
         let storage = NSTextStorage(attributedString: oldValue)
         storage.applyIncrementally(target)
         let context = "seed=\(seed.map { "0x\(String($0, radix: 16))" } ?? "fixed"), iteration=\(iteration.map(String.init) ?? "n/a"), old=\(String(reflecting: old)), new=\(String(reflecting: new))"
-        guard storage.string == target.string else {
+        guard sameUTF16(storage.string, target.string) else {
             Issue.record("Text mismatch: \(context)")
             return false
         }
