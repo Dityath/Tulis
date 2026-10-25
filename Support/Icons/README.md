@@ -5,13 +5,19 @@ Generated with the built-in imagegen tool on 2026-10-25. The master is a light s
 is saved in [generation-prompt.txt](generation-prompt.txt).
 
 - `tulis-source.png`: original generated master, preserved with alpha.
-- `../Tulis.icns`: multi-resolution macOS application icon.
+- `../AppIcon.icon`: the app icon in Icon Composer format: the tile color as the fill and
+  the T, extracted from the master by `scripts/icon-glyph.swift`, as its only layer. macOS 26
+  places icons that are not in this format on a gray plate, so the bundle compiles it with
+  Xcode's `actool` into `Assets.car`, named by `CFBundleIconName`.
+- `../Tulis.icns`: multi-resolution fallback for older macOS, rendered from `AppIcon.icon`
+  by `actool`.
 - `tulis-16.png`, `tulis-32.png`, `tulis-48.png`: favicon exports.
 - `tulis-180.png`, `tulis-192.png`, `tulis-512.png`: larger web/app exports.
 
-Regenerate distribution sizes on macOS with `./scripts/icons.sh`, then run
-`./scripts/bundle.sh`. Export uses `sips` and `iconutil`; no generation API key is
-needed. The bundle copies the ICNS into Resources and references it in Info.plist.
+Regenerate the icon layer, ICNS, and distribution sizes on macOS with
+`./scripts/icons.sh`, then run `./scripts/bundle.sh`. Both use Xcode's `actool` when it is
+installed; without it the ICNS is exported from the master with `sips` and `iconutil`, and
+macOS 26 shows that icon on a plate. No generation API key is needed.
 
 Tulis currently has no web frontend. To use the PNG favicon on a website, copy it
 into that site's public assets and add:

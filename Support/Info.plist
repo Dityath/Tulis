@@ -12,6 +12,8 @@
 	<string>Tulis</string>
 	<key>CFBundleIconFile</key>
 	<string>Tulis.icns</string>
+	<key>CFBundleIconName</key>
+	<string>AppIcon</string>
 	<key>CFBundlePackageType</key>
 	<string>APPL</string>
 	<key>CFBundleShortVersionString</key>

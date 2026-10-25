@@ -20,6 +20,19 @@ mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources"
 cp "$BIN_DIR/Tulis" "$APP/Contents/MacOS/Tulis"
 cp Support/Info.plist "$APP/Contents/Info.plist"
 cp Support/Tulis.icns "$APP/Contents/Resources/Tulis.icns"
+# macOS 26 shows icons that are not in its asset format inside a gray plate. Compile
+# the Icon Composer icon when Xcode's actool is available; Info.plist names it via
+# CFBundleIconName and keeps Tulis.icns as the fallback.
+if xcrun --find actool >/dev/null 2>&1; then
+  ICON_OUT="build/AppIcon"
+  rm -rf "$ICON_OUT" && mkdir -p "$ICON_OUT"
+  xcrun actool Support/AppIcon.icon --compile "$ICON_OUT" --platform macosx \
+    --minimum-deployment-target 14.0 --app-icon AppIcon \
+    --output-partial-info-plist "$ICON_OUT/partial.plist" >/dev/null
+  cp "$ICON_OUT/Assets.car" "$APP/Contents/Resources/Assets.car"
+else
+  echo "warning: actool not found (needs Xcode); macOS 26 will show the icon on a plate" >&2
+fi
 
 codesign --force --sign - "$APP"
 echo "Built $APP"
