@@ -134,7 +134,7 @@ final class EditorPresentation {
         for span in analysis.spans where span.kind == .syntaxMarker {
             guard let range = projection.displayRange(forSourceRange: span.range), range.length > 0,
                   NSMaxRange(range) <= result.length else { continue }
-            result.addAttribute(.foregroundColor, value: NSColor.tertiaryLabelColor, range: range)
+            result.addAttribute(.foregroundColor, value: EditorTheme.syntaxMarkerColor, range: range)
         }
         let sourceText = analysis.source as NSString
         for item in analysis.listItems {
@@ -167,8 +167,10 @@ final class EditorPresentation {
     private func apply(_ kind: MarkdownSpan.Kind, range: NSRange, codeBlockID: Int?, to text: NSMutableAttributedString) {
         switch kind {
         case .heading(let level):
-            let size = EditorTheme.headingSizes[level] ?? EditorTheme.bodyFont.pointSize
-            text.addAttribute(.font, value: NSFont.systemFont(ofSize: size, weight: .bold), range: range)
+            text.addAttributes([
+                .font: EditorTheme.headingFont(level: level),
+                .paragraphStyle: EditorTheme.headingParagraph(level: level),
+            ], range: range)
         case .strong:
             transformFont(in: text, range: range) { NSFontManager.shared.convert($0, toHaveTrait: .boldFontMask) }
         case .emphasis:
@@ -176,15 +178,18 @@ final class EditorPresentation {
         case .strikethrough:
             text.addAttribute(.strikethroughStyle, value: NSUnderlineStyle.single.rawValue, range: range)
         case .inlineCode:
-            text.addAttributes([.font: NSFont.monospacedSystemFont(ofSize: EditorTheme.codeFontSize, weight: .regular), .tulisInlineCode: true], range: range)
+            text.addAttributes([.font: EditorTheme.codeFont, .tulisInlineCode: true], range: range)
         case .codeBlock:
-            var attributes: [NSAttributedString.Key: Any] = [.font: NSFont.monospacedSystemFont(ofSize: EditorTheme.codeFontSize, weight: .regular)]
+            var attributes: [NSAttributedString.Key: Any] = [
+                .font: EditorTheme.codeFont,
+                .paragraphStyle: EditorTheme.codeParagraph,
+            ]
             if let codeBlockID { attributes[.tulisCodeBlock] = codeBlockID }
             text.addAttributes(attributes, range: range)
         case .link:
             text.addAttribute(.foregroundColor, value: NSColor.linkColor, range: range)
         case .blockQuote:
-            text.addAttributes([.foregroundColor: NSColor.secondaryLabelColor, .paragraphStyle: EditorTheme.quoteParagraph], range: range)
+            text.addAttributes([.foregroundColor: EditorTheme.quoteTextColor, .paragraphStyle: EditorTheme.quoteParagraph], range: range)
         case .syntaxMarker: break
         }
     }
@@ -265,7 +270,7 @@ final class EditorPresentation {
             case .thematicBreak:
                 let ordinal = rules.count
                 let rule = ruleAttachments[ordinal] ?? {
-                    let rule = NSTextAttachment()
+                    let rule = MarkdownRuleAttachment()
                     rule.image = Self.thematicBreakImage
                     rule.bounds = CGRect(x: 0, y: -2, width: 680, height: 1)
                     return rule
@@ -366,6 +371,14 @@ final class EditorPresentation {
 }
 
 private struct DecodedImage: @unchecked Sendable { let value: CGImage }
+
+@MainActor
+private final class MarkdownRuleAttachment: NSTextAttachment {
+    override func attachmentBounds(for attributes: [NSAttributedString.Key: Any], location: NSTextLocation, textContainer: NSTextContainer?, proposedLineFragment: CGRect, position: CGPoint) -> CGRect {
+        let available = [textContainer?.size.width ?? 0, proposedLineFragment.width].first(where: { $0.isFinite && $0 > 120 }) ?? 680
+        return CGRect(x: 0, y: -2, width: available, height: 1)
+    }
+}
 
 @MainActor
 private final class MarkdownImageAttachment: NSTextAttachment {

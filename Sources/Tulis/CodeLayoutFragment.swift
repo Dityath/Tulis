@@ -12,7 +12,7 @@ final class CodeLayoutFragment: NSTextLayoutFragment {
     private let roundsBottom: Bool
     private let inlineRanges: [NSRange]
     private let textContainerWidth: CGFloat
-    private let horizontalPadding: CGFloat = 8
+    private let horizontalPadding = EditorTheme.codeBlockHorizontalPadding
     private let inlinePadding: CGFloat = 3
 
     init(textElement: NSTextElement, range: NSTextRange?, codeBlockID: Int?, roundsTop: Bool, roundsBottom: Bool, inlineRanges: [NSRange], textContainerWidth: CGFloat) {
@@ -32,12 +32,21 @@ final class CodeLayoutFragment: NSTextLayoutFragment {
 
         var expanded = bounds
         if codeBlockID != nil {
-            expanded = expanded.union(CGRect(x: -horizontalPadding, y: bounds.minY, width: max(textContainerWidth, bounds.width) + 2 * horizontalPadding, height: bounds.height))
+            expanded = expanded.union(codeBlockRect(for: bounds))
         }
         for rect in inlineRects() {
             expanded = expanded.union(rect)
         }
         return expanded
+    }
+
+    private func codeBlockRect(for surface: CGRect) -> CGRect {
+        CGRect(
+            x: -horizontalPadding,
+            y: surface.minY,
+            width: max(textContainerWidth, surface.width) + 2 * horizontalPadding,
+            height: surface.height
+        )
     }
 
     override func draw(at point: CGPoint, in context: CGContext) {
@@ -48,15 +57,10 @@ final class CodeLayoutFragment: NSTextLayoutFragment {
 
         let surface = super.renderingSurfaceBounds
         context.saveGState()
-        context.setFillColor(NSColor.quaternarySystemFill.cgColor)
+        context.setFillColor(EditorTheme.codeBackgroundColor.cgColor)
         if codeBlockID != nil {
-            let rect = CGRect(
-                x: -horizontalPadding,
-                y: surface.minY,
-                width: max(textContainerWidth, surface.width) + 2 * horizontalPadding,
-                height: surface.height
-            ).offsetBy(dx: point.x, dy: point.y)
-            let radius: CGFloat = 6
+            let rect = codeBlockRect(for: surface).offsetBy(dx: point.x, dy: point.y)
+            let radius = EditorTheme.codeCornerRadius
             let tl = roundsTop ? radius : 0
             let tr = roundsTop ? radius : 0
             let bl = roundsBottom ? radius : 0

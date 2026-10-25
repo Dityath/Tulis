@@ -15,6 +15,9 @@ struct MarkdownEditor: NSViewRepresentable {
         scroll.hasVerticalScroller = true
         scroll.hasHorizontalScroller = false
         scroll.autohidesScrollers = true
+        scroll.borderType = .noBorder
+        scroll.drawsBackground = true
+        scroll.backgroundColor = EditorTheme.canvasColor
         let view = EditorTextView(usingTextLayoutManager: true)
         view.minSize = NSSize(width: 0, height: 0)
         view.maxSize = NSSize(width: CGFloat.greatestFiniteMagnitude, height: CGFloat.greatestFiniteMagnitude)
@@ -29,7 +32,9 @@ struct MarkdownEditor: NSViewRepresentable {
         view.isAutomaticQuoteSubstitutionEnabled = false
         view.isAutomaticDashSubstitutionEnabled = false
         view.isAutomaticTextReplacementEnabled = false
-        view.textContainerInset = NSSize(width: 48, height: 32)
+        view.drawsBackground = true
+        view.backgroundColor = EditorTheme.canvasColor
+        view.textContainerInset = EditorTheme.canvasInsets(viewportWidth: 0)
         view.font = EditorTheme.bodyFont
         view.delegate = context.coordinator
         view.handler = context.coordinator
@@ -55,6 +60,7 @@ struct MarkdownEditor: NSViewRepresentable {
         private var findBarObservation: NSKeyValueObservation?
         private weak var scrollView: NSScrollView?
         private var lastFindBarVisible = false
+        private var lastCanvasWidth: CGFloat = 0
         private var pendingImageImport: (data: Data, ext: String, range: NSRange, date: Date)?
         /// True when no NSDocument save callback confirms the save, so the import is only a best-effort fallback.
         private var pendingImageImportIsUnconfirmed = false
@@ -123,17 +129,63 @@ struct MarkdownEditor: NSViewRepresentable {
             commandTarget?.coordinator = self
         }
 
+        deinit {
+            NotificationCenter.default.removeObserver(self)
+        }
+
         func attach(_ view: EditorTextView, scrollView scroll: NSScrollView? = nil) {
             textView = view
             scrollView = scroll
             findBarObservation = nil
+            NotificationCenter.default.removeObserver(self, name: NSClipView.boundsDidChangeNotification, object: nil)
+            lastCanvasWidth = 0
             if let scroll {
                 lastFindBarVisible = scroll.isFindBarVisible
                 findBarObservation = scroll.observe(\.isFindBarVisible, options: [.new]) { [weak self] _, _ in
                     Task { @MainActor in self?.syncFindBarVisibility() }
                 }
+                scroll.contentView.postsBoundsChangedNotifications = true
+                NotificationCenter.default.addObserver(
+                    self,
+                    selector: #selector(canvasBoundsDidChange(_:)),
+                    name: NSClipView.boundsDidChangeNotification,
+                    object: scroll.contentView
+                )
+                updateCanvasInsets(viewportWidth: scroll.contentView.bounds.width)
             }
             updateCommandAvailability()
+        }
+
+        @objc private func canvasBoundsDidChange(_ notification: Notification) {
+            guard let clipView = notification.object as? NSClipView else { return }
+            updateCanvasInsets(viewportWidth: clipView.bounds.width)
+        }
+
+        private func updateCanvasInsets(viewportWidth: CGFloat) {
+            guard viewportWidth.isFinite, viewportWidth > 0,
+                  abs(viewportWidth - lastCanvasWidth) >= 0.5,
+                  let view = textView, let scroll = scrollView else { return }
+            lastCanvasWidth = viewportWidth
+            let insets = EditorTheme.canvasInsets(viewportWidth: viewportWidth)
+            guard view.textContainerInset != insets else { return }
+            let scrollAnchor = ScrollAnchor.capture(
+                view: view,
+                scrollView: scroll,
+                caretRange: view.selectedRange(),
+                sourceLocationForDisplay: { [weak self] location in
+                    guard let self, let projection = self.projection else { return nil }
+                    return self.sourceRange(forDisplayRange: NSRange(location: location, length: 0),
+                                            projection: projection).location
+                }
+            )
+            view.textContainerInset = insets
+            view.layoutSubtreeIfNeeded()
+            scroll.contentView.layoutSubtreeIfNeeded()
+            if let projection {
+                scrollAnchor?.restore(view: view, scrollView: scroll) { sourceLocation in
+                    projection.displayRange(forSourceRange: NSRange(location: sourceLocation, length: 0))?.location
+                }
+            }
         }
 
         func bind(commandTarget target: EditorCommandTarget?) {
@@ -145,9 +197,18 @@ struct MarkdownEditor: NSViewRepresentable {
 
         func editorWindowDidChange() {
             presentation.invalidateAssets()
-            if textView?.window == nil { finishTableCellEditing() }
+            if textView?.window == nil {
+                finishTableCellEditing()
+            } else {
+                lastCanvasWidth = 0
+                editorViewportDidChange()
+            }
             updateCommandAvailability()
             scheduleCompletePendingImageImport()
+        }
+
+        func editorViewportDidChange() {
+            updateCanvasInsets(viewportWidth: scrollView?.contentView.bounds.width ?? 0)
         }
 
         /// The find bar's own Done button and Escape bypass performTextFinderAction.

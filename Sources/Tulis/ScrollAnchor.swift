@@ -58,10 +58,12 @@ struct ScrollAnchor {
     ) {
         guard let scrollView, let window = view.window,
               scrollView.contentView.window === window,
-              let displayLocation = displayLocationForSource(sourceLocation),
-               let rect = Self.documentRect(for: NSRange(location: displayLocation, length: 0), in: view,
-                                            clipView: scrollView.contentView) else { return }
+              let displayLocation = displayLocationForSource(sourceLocation) else { return }
         let clipView = scrollView.contentView
+        let caretRange = NSRange(location: displayLocation, length: 0)
+        _ = Self.documentRect(for: caretRange, in: view, clipView: clipView)
+        view.textLayoutManager?.textViewportLayoutController.layoutViewport()
+        guard let rect = Self.documentRect(for: caretRange, in: view, clipView: clipView) else { return }
 
         // Convert the text range's screen rect into document coordinates, then solve for
         // the clip origin that puts its visual line at the captured viewport-relative y.

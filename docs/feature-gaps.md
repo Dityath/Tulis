@@ -43,7 +43,7 @@ dan [fixture](fixtures/priority-1.md).
 - [ ] **Word count**, jumlah karakter, dan waktu baca di status bar
 - [ ] **Focus mode** — pudarkan semua kecuali paragraf aktif
 - [ ] **Typewriter mode** — baris aktif selalu di tengah layar
-- [ ] **Lebar baris terbaca** — kolom teks di tengah dengan lebar maksimum (sekarang inset tetap 48pt)
+- [x] **Lebar baris terbaca** — kolom teks di tengah dengan lebar maksimum 720 pt; jendela sempit memakai margin minimum 28 pt
 - [ ] Klik link ke file `.md` lain atau ke heading (`#anchor`)
 - [ ] **Mode source code** (⌘/) — tampilkan Markdown mentah tanpa styling
 

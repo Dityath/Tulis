@@ -15,6 +15,11 @@ protocol EditorTextViewHandler: AnyObject {
     func beginFindReplacement()
     func endFindReplacement()
     func editorWindowDidChange()
+    func editorViewportDidChange()
+}
+
+extension EditorTextViewHandler {
+    func editorViewportDidChange() {}
 }
 
 /// Native TextKit 2 responder. It delegates mutations so attributed projection text
@@ -76,6 +81,11 @@ final class EditorTextView: NSTextView {
             }
         }
         handler?.editorWindowDidChange()
+    }
+
+    override func resize(withOldSuperviewSize oldSize: NSSize) {
+        super.resize(withOldSuperviewSize: oldSize)
+        handler?.editorViewportDidChange()
     }
 
     override func insertText(_ insertString: Any, replacementRange: NSRange) {
