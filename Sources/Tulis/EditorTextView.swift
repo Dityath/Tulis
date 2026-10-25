@@ -16,10 +16,16 @@ protocol EditorTextViewHandler: AnyObject {
     func endFindReplacement()
     func editorWindowDidChange()
     func editorViewportDidChange()
+    func beginTableCellEditing(_ range: NSRange) -> Bool
+    func publishTableCell(_ replacement: String)
+    func finishTableCellEditing()
 }
 
 extension EditorTextViewHandler {
     func editorViewportDidChange() {}
+    func beginTableCellEditing(_ range: NSRange) -> Bool { false }
+    func publishTableCell(_ replacement: String) {}
+    func finishTableCellEditing() {}
 }
 
 /// Native TextKit 2 responder. It delegates mutations so attributed projection text
@@ -31,6 +37,135 @@ final class EditorTextView: NSTextView {
     ]
 
     weak var handler: EditorTextViewHandler?
+    private var blockControls: [EditorBlockControl] = []
+    private var blockToolbars: [ObjectIdentifier: EditorBlockToolbar] = [:]
+
+    private(set) var activeTableCell: TableCellEditor?
+
+    func beginTableCellEditing(sourceLocation: Int, row: Int, column: Int, selection: NSRange? = nil, click: NSPoint? = nil) {
+        finishTableCellEditing()
+        guard let control = blockControls.first(where: { $0.table?.sourceRange.location == sourceLocation }),
+              let table = control.table,
+              table.table.headers.indices.contains(column), row >= 0, row <= table.table.rows.count,
+              handler?.beginTableCellEditing(table.sourceRange) == true else { return }
+        let cell = TableCellEditor(table: table.table, sourceLocation: sourceLocation, row: row, column: column, documentView: self)
+        activeTableCell = cell
+        cell.onChange = { [weak self, weak cell] replacement in
+            guard let self, let cell, self.activeTableCell === cell else { return }
+            self.handler?.publishTableCell(replacement)
+        }
+        cell.onFinish = { [weak self, weak cell] direction in
+            guard let self, let cell, self.activeTableCell === cell else { return }
+            let count = table.table.headers.count
+            let next = row * count + column + direction
+            self.finishTableCellEditing()
+            if direction != 0, next >= 0, next < (table.table.rows.count + 1) * count {
+                self.beginTableCellEditing(sourceLocation: sourceLocation, row: next / count, column: next % count)
+            }
+        }
+        addSubview(cell.scroll)
+        layoutBlockControls()
+        window?.makeFirstResponder(cell.textView)
+        let length = cell.textView.string.utf16.count
+        if let selection {
+            let start = min(selection.location, length)
+            cell.textView.setSelectedRange(NSRange(location: start, length: min(selection.length, length - start)))
+        } else if let click {
+            let index = min(cell.textView.characterIndexForInsertion(at: click), length)
+            cell.textView.setSelectedRange(NSRange(location: index, length: 0))
+        } else { cell.textView.setSelectedRange(NSRange(location: 0, length: length)) }
+    }
+
+    func finishTableCellEditing(notify: Bool = true) {
+        guard let cell = activeTableCell else { return }
+        if notify {
+            if cell.textView.hasMarkedText() { cell.textView.unmarkText() }
+            cell.publish()
+        }
+        activeTableCell = nil
+        cell.onChange = nil
+        cell.onFinish = nil
+        cell.textView.delegate = nil
+        if window?.firstResponder === cell.textView { window?.makeFirstResponder(self) }
+        cell.scroll.removeFromSuperview()
+        if notify { handler?.finishTableCellEditing() }
+    }
+
+    func configureBlockControls(_ controls: [EditorBlockControl]) {
+        blockControls = controls
+        let identities = Set(controls.map(\.identity))
+        for (identity, toolbar) in blockToolbars where !identities.contains(identity) {
+            toolbar.removeFromSuperview()
+            blockToolbars.removeValue(forKey: identity)
+        }
+        needsLayout = true
+    }
+
+    private func layoutBlockControls() {
+        guard let manager = textLayoutManager, let content = manager.textContentManager else { return }
+        let viewport = manager.textViewportLayoutController.viewportRange
+        let lower = viewport.map { content.offset(from: content.documentRange.location, to: $0.location) } ?? 0
+        let upper = viewport.map { content.offset(from: content.documentRange.location, to: $0.endLocation) } ?? string.utf16.count
+        for toolbar in blockToolbars.values { toolbar.isHidden = true }
+        for control in blockControls where control.location >= lower && control.location <= upper {
+            guard let location = content.location(content.documentRange.location, offsetBy: control.location),
+                  let fragment = manager.textLayoutFragment(for: location) else { continue }
+            let attachment = fragment.frameForTextAttachment(at: location)
+            let rect = attachment.offsetBy(dx: fragment.layoutFragmentFrame.minX + textContainerOrigin.x,
+                                           dy: fragment.layoutFragmentFrame.minY + textContainerOrigin.y)
+            guard rect.width > 0, rect.intersects(visibleRect) else { continue }
+            let toolbar = blockToolbars[control.identity] ?? EditorBlockToolbar(preview: control.preview)
+            if toolbar.superview == nil { addSubview(toolbar, positioned: .below, relativeTo: activeTableCell?.scroll); blockToolbars[control.identity] = toolbar }
+            toolbar.isHidden = false
+            toolbar.frame = rect
+            toolbar.onCellClick = control.table.map { table in
+                { [weak self] row, column, point in
+                    self?.finishTableCellEditing()
+                    self?.beginTableCellEditing(sourceLocation: table.sourceRange.location, row: row, column: column, click: point)
+                }
+            }
+            let selected = selectedRange()
+            toolbar.setSelected(window?.firstResponder === self && (selected.location == control.location || (selected.length > 0 && NSLocationInRange(control.location, selected))))
+            if let cell = activeTableCell, control.table?.sourceRange.location == cell.sourceLocation,
+               let cellRect = control.preview.cellRect(row: cell.row, column: cell.column, width: rect.width) {
+                cell.setFrame(cellRect.offsetBy(dx: rect.minX, dy: rect.minY))
+                toolbar.setSelected(true)
+            }
+        }
+    }
+
+    private var blockEditingLocation: Int?
+    private var onFinishBlockEditing: (() -> Void)?
+    private lazy var finishBlockButton: NSButton = {
+        let button = NSButton(title: "Selesai", target: self, action: #selector(finishBlockEditing))
+        button.bezelStyle = .rounded
+        button.controlSize = .small
+        button.setAccessibilityLabel("Selesai mengedit Markdown")
+        addSubview(button)
+        return button
+    }()
+
+    func configureBlockEditing(location: Int?, onDone: @escaping () -> Void) {
+        blockEditingLocation = location
+        onFinishBlockEditing = onDone
+        finishBlockButton.isHidden = location == nil
+        needsLayout = true
+    }
+
+    @objc private func finishBlockEditing() { onFinishBlockEditing?() }
+
+    override func layout() {
+        super.layout()
+        layoutBlockControls()
+        guard let offset = blockEditingLocation, let manager = textLayoutManager,
+              let content = manager.textContentManager,
+              let location = content.location(content.documentRange.location, offsetBy: offset),
+              let fragment = manager.textLayoutFragment(for: location) else { return }
+        finishBlockButton.frame = CGRect(x: textContainerOrigin.x + (textContainer?.size.width ?? 0) - 72,
+                                        y: textContainerOrigin.y + fragment.layoutFragmentFrame.minY + 4,
+                                        width: 68, height: 24)
+    }
+
     private var hasPendingMarkedText = false
     private var pendingMarkedValue: String?
     private var retainedContentStorage: NSTextContentStorage?
@@ -73,6 +208,7 @@ final class EditorTextView: NSTextView {
         if window != nil {
             registerForDraggedTypes(Self.supportedDragTypes)
         } else {
+            finishTableCellEditing()
             unregisterDraggedTypes()
             // AppKit may still have a deferred drag-registration update queued for this view.
             // Keep it alive briefly after detachment so that callback cannot target a zombie.
@@ -188,6 +324,7 @@ final class EditorTextView: NSTextView {
     }
 
     override func mouseDown(with event: NSEvent) {
+        finishTableCellEditing()
         let point = convert(event.locationInWindow, from: nil)
         if toggleTaskAttachment(at: point) { return }
         super.mouseDown(with: event)
@@ -348,5 +485,123 @@ final class EditorTextView: NSTextView {
 
     private func isImageExtension(_ ext: String) -> Bool {
         ["png", "jpg", "jpeg", "tif", "tiff", "gif", "heic", "webp"].contains(ext.lowercased())
+    }
+}
+
+@MainActor
+struct EditorBlockControl {
+    let identity: ObjectIdentifier
+    let location: Int
+    let preview: MarkdownBlockPreview
+    let table: MarkdownTableAttachment?
+}
+
+/// Lives in the editor rather than an attachment provider, so TextKit recycling
+/// cannot remove Edit/Copy while a block's fallback image is on screen.
+@MainActor
+final class EditorBlockToolbar: NSView {
+    let preview: MarkdownBlockPreview
+    private let editButton: BlockIconButton
+    var onCellClick: ((Int, Int, NSPoint) -> Void)?
+    private var hoverArea: NSTrackingArea?
+    private var hovered = false
+    private var selected = false
+    private var keyboardFocused = false
+    private var copyButton: NSButton?
+    override var isFlipped: Bool { true }
+
+    init(preview: MarkdownBlockPreview) {
+        self.preview = preview
+        editButton = BlockIconButton(title: "Edit", target: nil, action: nil)
+        super.init(frame: .zero)
+        editButton.target = self
+        editButton.action = #selector(edit)
+        editButton.image = NSImage(systemSymbolName: "chevron.left.forwardslash.chevron.right", accessibilityDescription: "Edit Markdown")
+        editButton.imagePosition = .imageOnly
+        editButton.isBordered = false
+        editButton.controlSize = .small
+        editButton.toolTip = "Edit Markdown"
+        editButton.onFocus = { [weak self] focused in self?.keyboardFocused = focused; self?.updateVisibility() }
+        editButton.setAccessibilityLabel("Edit \(preview.title) sebagai Markdown")
+        addSubview(editButton)
+        if case .code = preview.content {
+            let button = NSButton(title: "Salin", target: self, action: #selector(copyCode))
+            button.image = NSImage(systemSymbolName: "doc.on.doc", accessibilityDescription: "Salin kode")
+            button.imagePosition = .imageOnly
+            button.isBordered = false
+            button.toolTip = "Salin kode"
+            button.controlSize = .small
+            button.setAccessibilityLabel("Salin kode")
+            addSubview(button)
+            copyButton = button
+        }
+        setAccessibilityElement(true)
+        setAccessibilityRole(.group)
+        setAccessibilityLabel(preview.title)
+        setAccessibilityValue(preview.accessibilityText)
+        updateVisibility()
+    }
+    required init?(coder: NSCoder) { nil }
+
+    func setHovered(_ value: Bool) { hovered = value; updateVisibility() }
+    func setSelected(_ value: Bool) { selected = value; updateVisibility() }
+    private func updateVisibility() {
+        editButton.alphaValue = hovered || selected || keyboardFocused ? 1 : 0
+    }
+    override func updateTrackingAreas() {
+        super.updateTrackingAreas()
+        if let hoverArea { removeTrackingArea(hoverArea) }
+        let area = NSTrackingArea(rect: bounds, options: [.mouseEnteredAndExited, .activeInKeyWindow, .inVisibleRect], owner: self)
+        addTrackingArea(area)
+        hoverArea = area
+        if let window { setHovered(window.isKeyWindow && bounds.contains(convert(window.mouseLocationOutsideOfEventStream, from: nil))) }
+    }
+    override func mouseEntered(with event: NSEvent) { setHovered(true) }
+    override func mouseExited(with event: NSEvent) { setHovered(false) }
+    override func mouseDown(with event: NSEvent) {
+        let point = convert(event.locationInWindow, from: nil)
+        guard let cell = preview.cell(at: point, width: bounds.width),
+              let rect = preview.cellRect(row: cell.row, column: cell.column, width: bounds.width) else { super.mouseDown(with: event); return }
+        onCellClick?(cell.row, cell.column, NSPoint(x: point.x - rect.minX, y: point.y - rect.minY))
+    }
+    override func layout() {
+        super.layout()
+        editButton.frame = CGRect(x: max(0, bounds.width - 32), y: 3, width: 28, height: 24)
+        copyButton?.frame = CGRect(x: max(0, bounds.width - 64), y: 3, width: 28, height: 24)
+    }
+    override func hitTest(_ point: NSPoint) -> NSView? {
+        let hit = super.hitTest(point)
+        if hit === self {
+            let local = convert(point, from: superview)
+            return onCellClick != nil && preview.cell(at: local, width: bounds.width) != nil ? self : nil
+        }
+        return hit
+    }
+    @objc private func edit() { preview.onEdit() }
+    @objc private func copyCode() {
+        guard case .code(let source, _) = preview.content else { return }
+        NSPasteboard.general.clearContents()
+        NSPasteboard.general.setString(source, forType: .string)
+        copyButton?.image = NSImage(systemSymbolName: "checkmark", accessibilityDescription: "Disalin")
+        copyButton?.setAccessibilityLabel("Disalin")
+        DispatchQueue.main.asyncAfter(deadline: .now() + 1.5) { [weak self] in
+            self?.copyButton?.image = NSImage(systemSymbolName: "doc.on.doc", accessibilityDescription: "Salin kode")
+            self?.copyButton?.setAccessibilityLabel("Salin kode")
+        }
+    }
+}
+
+@MainActor
+private final class BlockIconButton: NSButton {
+    var onFocus: ((Bool) -> Void)?
+    override func becomeFirstResponder() -> Bool {
+        let accepted = super.becomeFirstResponder()
+        if accepted { onFocus?(true) }
+        return accepted
+    }
+    override func resignFirstResponder() -> Bool {
+        let accepted = super.resignFirstResponder()
+        if accepted { onFocus?(false) }
+        return accepted
     }
 }

@@ -61,28 +61,26 @@ struct ScrollAnchor {
               let displayLocation = displayLocationForSource(sourceLocation) else { return }
         let clipView = scrollView.contentView
         let caretRange = NSRange(location: displayLocation, length: 0)
-        _ = Self.documentRect(for: caretRange, in: view, clipView: clipView)
-        view.textLayoutManager?.textViewportLayoutController.layoutViewport()
-        guard let rect = Self.documentRect(for: caretRange, in: view, clipView: clipView) else { return }
-
-        // Convert the text range's screen rect into document coordinates, then solve for
-        // the clip origin that puts its visual line at the captured viewport-relative y.
-        guard !rect.isNull, rect.height > 0 else { return }
-        let currentOrigin = clipView.bounds.origin
-        var proposedOrigin = currentOrigin
-        proposedOrigin.y = clipView.isFlipped
-            ? rect.midY - distanceFromViewportTop
-            : rect.midY + distanceFromViewportTop - clipView.bounds.height
-
-        let documentBounds = view.bounds
-        let minimumY = documentBounds.minY
-        let maximumY = max(minimumY, documentBounds.maxY - clipView.bounds.height)
-        proposedOrigin.y = min(max(proposedOrigin.y, minimumY), maximumY)
-        guard abs(proposedOrigin.y - currentOrigin.y) > 0.01 else {
-            return
+        // TextKit may revise estimated fragment origins when scrolling exposes a
+        // collapsed block. Settle the local viewport and compensate against the
+        // same source anchor, without forcing layout of the entire document.
+        for _ in 0..<3 {
+            _ = Self.documentRect(for: caretRange, in: view, clipView: clipView)
+            view.textLayoutManager?.textViewportLayoutController.layoutViewport()
+            guard let rect = Self.documentRect(for: caretRange, in: view, clipView: clipView),
+                  !rect.isNull, rect.height > 0 else { return }
+            let currentOrigin = clipView.bounds.origin
+            var proposedOrigin = currentOrigin
+            proposedOrigin.y = clipView.isFlipped
+                ? rect.midY - distanceFromViewportTop
+                : rect.midY + distanceFromViewportTop - clipView.bounds.height
+            let minimumY = view.bounds.minY
+            let maximumY = max(minimumY, view.bounds.maxY - clipView.bounds.height)
+            proposedOrigin.y = min(max(proposedOrigin.y, minimumY), maximumY)
+            if abs(proposedOrigin.y - currentOrigin.y) <= 0.01 { return }
+            clipView.scroll(to: proposedOrigin)
+            scrollView.reflectScrolledClipView(clipView)
         }
-        clipView.scroll(to: proposedOrigin)
-        scrollView.reflectScrolledClipView(clipView)
     }
 
     private static func documentRect(for range: NSRange, in view: NSTextView,

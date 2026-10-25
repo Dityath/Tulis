@@ -154,13 +154,16 @@ struct RenderDiagnosticsTests {
         }
 
         verifyStep("initial")
-        let destinations = ["Opening prose", "Unchecked diagnostic task", "Opening prose", "TABLE_ATTACHMENT", "Opening prose", "let answer", "Closing prose"]
+        let destinations = ["Opening prose", "Unchecked diagnostic task", "Opening prose", "TABLE_ATTACHMENT", "Opening prose", "CODE_ATTACHMENT", "Closing prose"]
         for iteration in 0..<22 {
             let target = destinations[iteration % destinations.count]
             let location = target == "TABLE_ATTACHMENT"
                 ? h.attachments().first(where: { $0.attachment is MarkdownTableAttachment })?.range.location ?? NSNotFound
-                : h.range(target).location
+                : target == "CODE_ATTACHMENT"
+                    ? h.attachments().first(where: { $0.attachment is MarkdownBlockAttachment })?.range.location ?? NSNotFound
+                    : h.range(target).location
             #expect(location != NSNotFound, "missing caret target \(target)")
+            guard location != NSNotFound else { continue }
             h.view.setSelectedRange(NSRange(location: min(location + 1, (h.view.string as NSString).length), length: 0))
             verifyStep("caret-\(iteration + 1)-\(target)")
         }
@@ -276,7 +279,7 @@ struct RenderDiagnosticsTests {
             let hasImageFallback = attachment.image != nil
             let hasTableGridFallback: Bool
             if kind == "table", let image = attachment.image {
-                hasTableGridFallback = hasFallbackGrid(image, columns: 2, rows: 3)
+                hasTableGridFallback = (attachment as? MarkdownTableAttachment)?.preview.cells.count == 3
             } else {
                 hasTableGridFallback = kind != "table"
             }

@@ -77,49 +77,103 @@ struct MarkdownEditor: NSViewRepresentable {
         private var markedSourceRange: NSRange?
         private var isMarkedTextActive: Bool { isComposing || markedSourceRange != nil }
         private var revealAll = false
+        private(set) var editingBlockRange: NSRange?
+
+        private var liveCellEdit: (originalRange: NSRange, range: NSRange, revision: UInt64, changed: Bool)?
+
+        func beginTableCellEditing(_ range: NSRange) -> Bool {
+            guard !isMarkedTextActive, projection?.analysis.source == source,
+                  range.location >= 0, NSMaxRange(range) <= source.utf16.count else { return false }
+            liveCellEdit = (range, range, sourceRevision, false)
+            return true
+        }
+
+        func publishTableCell(_ replacement: String) {
+            guard var edit = liveCellEdit else { return }
+            let oldSource = source
+            let newSource = (source as NSString).replacingCharacters(in: edit.range, with: replacement)
+            guard newSource != oldSource else { return }
+            if !edit.changed {
+                let oldSelection = sourceSelection
+                textView?.undoManager?.registerUndo(withTarget: self) { target in target.restore(oldSource, selection: oldSelection) }
+                textView?.undoManager?.setActionName("Edit Sel Tabel")
+                edit.changed = true
+            }
+            remapEditingBlock(from: source, to: newSource)
+            source = newSource
+            edit.range.length = replacement.utf16.count
+            liveCellEdit = edit
+            sourceRevision &+= 1
+            text.wrappedValue = newSource
+            // FileDocument may snapshot now. Defer projection/layout until the
+            // cell editor ends so saves never rebuild the active native control.
+        }
+
+        func finishTableCellEditing() {
+            guard let edit = liveCellEdit else { return }
+            liveCellEdit = nil
+            refresh(preserving: NSRange(location: NSMaxRange(edit.range), length: 0))
+        }
+
+        private func blockRange(_ range: NSRange, from revision: UInt64) -> NSRange? {
+            if revision == sourceRevision { return range }
+            guard let edit = liveCellEdit, revision == edit.revision else { return nil }
+            if range == edit.originalRange { return edit.range }
+            if range.location >= NSMaxRange(edit.originalRange) {
+                return NSRange(location: range.location + edit.range.length - edit.originalRange.length, length: range.length)
+            }
+            return NSMaxRange(range) <= edit.originalRange.location ? range : nil
+        }
+
+        func beginBlockEditing(_ range: NSRange) {
+            guard !isMarkedTextActive, range.location >= 0, NSMaxRange(range) <= source.utf16.count else { return }
+            textView?.finishTableCellEditing()
+            editingBlockRange = range
+            lastRenderKey = nil
+            refresh(preserving: NSRange(location: range.location, length: 0))
+            textView?.window?.makeFirstResponder(textView)
+            textView?.scrollRangeToVisible(textView?.selectedRange() ?? .init(location: 0, length: 0))
+        }
+
+        func finishBlockEditing() {
+            textView?.finishTableCellEditing()
+            guard !isMarkedTextActive, let range = editingBlockRange else { return }
+            let selection = sourceSelection
+            let outside = selection.location < range.location || selection.location > NSMaxRange(range)
+            editingBlockRange = nil
+            lastRenderKey = nil
+            refresh(preserving: outside ? selection : NSRange(location: min(NSMaxRange(range), source.utf16.count), length: 0))
+            textView?.window?.makeFirstResponder(textView)
+        }
+
+        /// Track the editing region through every canonical source mutation, including
+        /// IME and Undo. It must survive temporarily invalid tables/fences/image syntax.
+        private func remapEditingBlock(from old: String, to new: String) {
+            guard let range = editingBlockRange else { return }
+            let before = old as NSString, after = new as NSString
+            var prefix = 0
+            while prefix < min(before.length, after.length), before.character(at: prefix) == after.character(at: prefix) { prefix += 1 }
+            var suffix = 0
+            while suffix < min(before.length, after.length) - prefix,
+                  before.character(at: before.length - suffix - 1) == after.character(at: after.length - suffix - 1) { suffix += 1 }
+            let oldEnd = before.length - suffix
+            let delta = after.length - before.length
+            if oldEnd < range.location {
+                editingBlockRange = NSRange(location: range.location + delta, length: range.length)
+            } else if prefix <= NSMaxRange(range) {
+                let start = min(range.location, prefix)
+                let end = max(prefix + (after.length - prefix - suffix), NSMaxRange(range) + delta)
+                editingBlockRange = NSRange(location: start, length: max(0, min(after.length, end) - start))
+            }
+            if editingBlockRange?.length == 0 { editingBlockRange = nil }
+        }
+
         private var sourceRevision: UInt64 = 0
         private var isFindReplacementBatch = false
         private var findBatchSource: String?
         private var findBatchSelection: NSRange?
         private var findBatchAllowsUndo = true
-        private var pinnedTableRange: NSRange?
         private var assetGeneration: UInt64 = 0
-        private var liveTableEdit: (originalRange: NSRange, range: NSRange, revision: UInt64)?
-
-        /// FileDocument.fileWrapper serializes a value snapshot on a background thread;
-        /// there is no public pre-snapshot save/close notification or guarantee that
-        /// NSDocument ends a field editor first. Publish from controlTextDidChange,
-        /// before any save/autosave snapshot, using the document binding for dirtiness.
-        /// Only splice source here: defer parsing/rendering until editing ends so save
-        /// never rebuilds the live field or moves its caret. Register one undo per session.
-        private func publishTableCell(_ replacement: String, range: NSRange, revision: UInt64) {
-            if liveTableEdit == nil {
-                guard revision == sourceRevision,
-                      NSMaxRange(range) <= source.utf16.count,
-                      (source as NSString).substring(with: range) != replacement else { return }
-                let oldSource = source, oldSelection = sourceSelection
-                textView?.undoManager?.registerUndo(withTarget: self) { target in
-                    target.restore(oldSource, selection: oldSelection)
-                }
-                textView?.undoManager?.setActionName("Edit Table Cell")
-                liveTableEdit = (range, range, revision)
-            }
-            guard var edit = liveTableEdit,
-                  edit.originalRange == range, edit.revision == revision else { return }
-            source = (source as NSString).replacingCharacters(in: edit.range, with: replacement)
-            edit.range.length = replacement.utf16.count
-            liveTableEdit = edit
-            pinnedTableRange = edit.range
-            sourceRevision &+= 1
-            text.wrappedValue = source
-        }
-
-        private func finishTableCellEditing() {
-            guard let edit = liveTableEdit else { return }
-            liveTableEdit = nil
-            refresh(preserving: NSRange(location: NSMaxRange(edit.range), length: 0))
-        }
-
         init(text: Binding<String>, documentURL: URL?, commandTarget: EditorCommandTarget? = nil) {
             self.text = text
             self.source = text.wrappedValue
@@ -158,6 +212,7 @@ struct MarkdownEditor: NSViewRepresentable {
 
         @objc private func canvasBoundsDidChange(_ notification: Notification) {
             guard let clipView = notification.object as? NSClipView else { return }
+            textView?.needsLayout = true
             updateCanvasInsets(viewportWidth: clipView.bounds.width)
         }
 
@@ -197,9 +252,7 @@ struct MarkdownEditor: NSViewRepresentable {
 
         func editorWindowDidChange() {
             presentation.invalidateAssets()
-            if textView?.window == nil {
-                finishTableCellEditing()
-            } else {
+            if textView?.window != nil {
                 lastCanvasWidth = 0
                 editorViewportDidChange()
             }
@@ -240,8 +293,10 @@ struct MarkdownEditor: NSViewRepresentable {
             guard sourceChanged || urlChanged else { return }
             documentURL = newDocumentURL
             if sourceChanged {
+                textView?.finishTableCellEditing(notify: false)
+                liveCellEdit = nil
                 if isMarkedTextActive { discardMarkedComposition() }
-                liveTableEdit = nil
+                editingBlockRange = nil
                 pendingImageImport = nil
                 pendingImageImportIsUnconfirmed = false
                 pendingSaveImport = nil
@@ -258,7 +313,7 @@ struct MarkdownEditor: NSViewRepresentable {
         }
 
         func refresh(preserving selection: NSRange? = nil) {
-            guard let view = textView, !isComposing, liveTableEdit == nil else { return }
+            guard let view = textView, !isComposing, liveCellEdit == nil else { return }
             let currentSelection = selection ?? sourceSelection
             let analysis: MarkdownAnalysis
             if let cached = analysisCache, cached.revision == sourceRevision {
@@ -266,9 +321,6 @@ struct MarkdownEditor: NSViewRepresentable {
             } else {
                 analysis = MarkdownAnalysis(source: source)
                 analysisCache = (sourceRevision, analysis)
-            }
-            if let pinnedTableRange, !analysis.tables.contains(where: { $0.range == pinnedTableRange }) {
-                self.pinnedTableRange = nil
             }
             let renderKey = makeRenderKey(analysis: analysis, selection: currentSelection)
             if renderKey == lastRenderKey, let projection {
@@ -280,10 +332,13 @@ struct MarkdownEditor: NSViewRepresentable {
             let renderRevision = sourceRevision
             let renderURL = documentURL
             let renderAssetGeneration = assetGeneration
-            let tableFocus = pinnedTableRange.flatMap { focusedTableToken(range: $0, in: view) }
             let rendered = presentation.render(analysis: analysis, selection: currentSelection,
                                                documentURL: documentURL, revealAll: revealAll,
-                                               forcedRenderedTableRanges: pinnedTableRange.map { [$0] } ?? [],
+                                               editingBlockRange: revealAll ? nil : editingBlockRange,
+                                               onEditBlock: { [weak self] range in
+                guard let self, let currentRange = self.blockRange(range, from: renderRevision) else { return }
+                self.beginBlockEditing(currentRange)
+            },
                                                onAssetsReady: { [weak self] in
                 guard let self, self.sourceRevision == renderRevision, self.documentURL == renderURL,
                       self.assetGeneration == renderAssetGeneration else { return }
@@ -292,13 +347,13 @@ struct MarkdownEditor: NSViewRepresentable {
              }) { [weak self] range, replacement in
                  self?.replaceSource(range, replacement, expectedRevision: renderRevision)
              }
-            rendered.text.enumerateAttribute(.attachment, in: NSRange(location: 0, length: rendered.text.length)) { value, _, _ in
-                guard let attachment = value as? MarkdownTableAttachment else { return }
-                let range = attachment.sourceRange
-                attachment.session.onCellChange = { [weak self] replacement in
-                    self?.publishTableCell(replacement, range: range, revision: renderRevision)
-                }
-                attachment.session.onCellEndEditing = { [weak self] in self?.finishTableCellEditing() }
+            var blockControls: [EditorBlockControl] = []
+            rendered.text.enumerateAttribute(.attachment, in: NSRange(location: 0, length: rendered.text.length)) { value, range, _ in
+                let preview: MarkdownBlockPreview?
+                if let table = value as? MarkdownTableAttachment { preview = table.preview }
+                else { preview = (value as? MarkdownBlockAttachment)?.preview }
+                guard let preview, let attachment = value as? NSTextAttachment else { return }
+                blockControls.append(EditorBlockControl(identity: ObjectIdentifier(attachment), location: range.location, preview: preview, table: value as? MarkdownTableAttachment))
             }
             var hasCodeDecorations = false
             if rendered.text.length > 0 {
@@ -328,14 +383,17 @@ struct MarkdownEditor: NSViewRepresentable {
             isApplyingProjection = true
             view.textStorage?.applyIncrementally(rendered.text)
             setDisplaySelection(currentSelection, in: rendered.projection, view: view)
-            if let pinnedTableRange, let attachment = tableAttachment(range: pinnedTableRange, in: view) {
-                attachment.restoreFocus(tableFocus)
-            }
-            view.typingAttributes = EditorTheme.baseAttributes
+            view.typingAttributes = editingBlockRange == nil ? EditorTheme.baseAttributes : [
+                .font: EditorTheme.codeFont, .foregroundColor: NSColor.labelColor,
+                .paragraphStyle: EditorTheme.codeParagraph,
+            ]
+            view.configureBlockControls(blockControls)
+            view.configureBlockEditing(location: revealAll ? nil : editingBlockRange.flatMap {
+                rendered.projection.displayRange(forSourceRange: NSRange(location: $0.location, length: 0))?.location
+            }, onDone: { [weak self] in self?.finishBlockEditing() })
             isApplyingProjection = false
             if let scrollAnchor {
-                // Focus restoration can make a table cell first responder (and may scroll
-                // the outer text view), so anchor only after it and the resulting layout.
+                // Restore the source anchor after projection layout has settled.
                 view.layoutSubtreeIfNeeded()
                 scrollView?.contentView.layoutSubtreeIfNeeded()
                 scrollAnchor.restore(view: view, scrollView: scrollView) { sourceLocation in
@@ -366,29 +424,7 @@ struct MarkdownEditor: NSViewRepresentable {
             let activeTables = analysis.tables.indices.filter { active(analysis.tables[$0].range) }
             let activeTasks = analysis.listItems.filter { $0.checkboxRange != nil && active($0.range) }.map(\.id)
             let activeRules = analysis.thematicBreaks.indices.filter { active(analysis.thematicBreaks[$0]) }
-            return "\(sourceRevision)|\(documentURL?.absoluteString ?? "")|\(revealAll)|\(pinnedTableRange?.location ?? -1):\(pinnedTableRange?.length ?? -1)|\(activeBlocks)|\(activeImages)|\(activeTables)|\(activeTasks)|\(activeRules)"
-        }
-
-        private func focusedTableToken(range: NSRange, in view: NSTextView) -> TableCellFocusToken? {
-            tableAttachment(range: range, in: view)?.focusedCellToken
-        }
-
-        private func tableAttachment(range: NSRange, in view: NSTextView) -> MarkdownTableAttachment? {
-            guard let storage = view.textStorage, let projection else { return nil }
-            let length = storage.length
-            for segment in projection.segments {
-                guard case .attachment(.table) = segment.kind, segment.sourceRange.location == range.location,
-                      segment.displayRange.location >= 0, NSMaxRange(segment.displayRange) <= length else { continue }
-                var found: MarkdownTableAttachment?
-                storage.enumerateAttribute(.attachment, in: segment.displayRange, options: []) { value, _, stop in
-                    if let attachment = value as? MarkdownTableAttachment, attachment.sourceRange.location == range.location {
-                        found = attachment
-                        stop.pointee = true
-                    }
-                }
-                if let found { return found }
-            }
-            return nil
+            return "\(editingBlockRange?.description ?? "")|\(sourceRevision)|\(documentURL?.absoluteString ?? "")|\(revealAll)|\(activeBlocks)|\(activeImages)|\(activeTables)|\(activeTasks)|\(activeRules)"
         }
 
         private var sourceSelection: NSRange {
@@ -508,10 +544,6 @@ struct MarkdownEditor: NSViewRepresentable {
             syncFindBarVisibility()
             guard !isApplyingProjection, !isComposing, !isFindReplacementBatch else { return }
             if pendingImageImportIsUnconfirmed { pendingImageImport = nil; pendingImageImportIsUnconfirmed = false }
-            if let pinnedTableRange, let projection,
-               !selectionIntersectsTable(sourceSelection, tableRange: pinnedTableRange, projection: projection) {
-                self.pinnedTableRange = nil
-            }
             refresh()
             updateCommandAvailability()
         }
@@ -523,11 +555,6 @@ struct MarkdownEditor: NSViewRepresentable {
             attachment.onToggle()
         }
 
-        private func selectionIntersectsTable(_ selection: NSRange, tableRange: NSRange, projection: MarkdownProjection) -> Bool {
-            if selection.length > 0 { return NSIntersectionRange(selection, tableRange).length > 0 }
-            return selection.location >= tableRange.location && selection.location <= NSMaxRange(tableRange)
-        }
-
         func replaceSource(_ range: NSRange, _ replacement: String, expectedRevision: UInt64) {
             // Renderer callbacks carry source ranges captured from this render.
             guard expectedRevision == sourceRevision, let projection, projection.analysis.source == source,
@@ -535,9 +562,8 @@ struct MarkdownEditor: NSViewRepresentable {
             let postEditLength = (source as NSString).length - range.length + replacement.utf16.count
             let updatedSelection: NSRange
             if let table = projection.analysis.tables.first(where: { $0.range == range }) {
-                // Keep the edited table active and pinned so a sole-table document stays a grid.
+                // Programmatic edits keep the caret just after the updated table.
                 let newRange = NSRange(location: table.range.location, length: replacement.utf16.count)
-                pinnedTableRange = newRange
                 let caret = min(postEditLength, NSMaxRange(newRange))
                 updatedSelection = NSRange(location: caret, length: 0)
             } else if let item = projection.analysis.listItems.first(where: { $0.checkboxRange == range }) {
@@ -557,8 +583,13 @@ struct MarkdownEditor: NSViewRepresentable {
         }
 
         func handleInsert(_ value: String, replacementRange: NSRange) -> Bool {
+            textView?.finishTableCellEditing()
             guard !isComposing, let projection else { return false }
             let selection = replacementRange.location == NSNotFound ? sourceSelection : sourceRange(forDisplayRange: replacementRange, projection: projection)
+            if let range = editingBlockRange, selection.location >= range.location, NSMaxRange(selection) <= NSMaxRange(range) {
+                apply(TextEdit(range: selection, replacement: value), selection: NSRange(location: selection.location + value.utf16.count, length: 0))
+                return true
+            }
             if let transaction = MarkdownEditing.typedText(value, source: source, selection: selection),
                !transaction.edits.isEmpty {
                 apply(transaction)
@@ -572,9 +603,16 @@ struct MarkdownEditor: NSViewRepresentable {
         }
 
         func handleCommand(_ command: Selector) -> Bool {
+            textView?.finishTableCellEditing()
             // Let AppKit's text input client finish or cancel marked composition first.
             if isComposing || textView?.hasMarkedText() == true { return false }
             let selection = sourceSelection
+            if let range = editingBlockRange, selection.location >= range.location, NSMaxRange(selection) <= NSMaxRange(range),
+               command == #selector(NSResponder.insertNewline(_:)) || command == #selector(NSResponder.insertTab(_:)) {
+                let value = command == #selector(NSResponder.insertNewline(_:)) ? (source.contains("\r\n") ? "\r\n" : "\n") : "\t"
+                apply(TextEdit(range: selection, replacement: value), selection: NSRange(location: selection.location + value.utf16.count, length: 0))
+                return true
+            }
             if command == #selector(NSResponder.insertNewline(_:)) {
                 if let transaction = MarkdownEditing.command(.newline, source: source, selection: selection) { apply(transaction) }
                 else { apply(TextEdit(range: selection, replacement: "\n"), selection: NSRange(location: selection.location + 1, length: 0)) }
@@ -635,7 +673,7 @@ struct MarkdownEditor: NSViewRepresentable {
             for segment in projection.segments {
                 guard case .attachment(let kind) = segment.kind else { continue }
                 switch kind {
-                case .image, .table, .thematicBreak: break
+                case .image, .table, .code, .thematicBreak: break
                 case .task: continue
                 }
                 let edge = backward ? NSMaxRange(segment.displayRange) : segment.displayRange.location
@@ -649,6 +687,7 @@ struct MarkdownEditor: NSViewRepresentable {
         }
 
         func perform(_ command: MarkdownCommand) {
+            textView?.finishTableCellEditing()
             guard let transaction = MarkdownEditing.command(command, source: source, selection: sourceSelection) else { return }
             apply(transaction)
         }
@@ -746,9 +785,9 @@ struct MarkdownEditor: NSViewRepresentable {
         private func commit(_ newSource: String, selection: NSRange, previousSelection: NSRange? = nil) {
             guard newSource != source, let manager = textView?.undoManager else { return }
             let oldSource = source, oldSelection = previousSelection ?? sourceSelection
-            finishTableCellEditing()
             manager.registerUndo(withTarget: self) { target in target.restore(oldSource, selection: oldSelection) }
             manager.setActionName("Edit Markdown")
+            remapEditingBlock(from: source, to: newSource)
             source = newSource
             sourceRevision &+= 1
             text.wrappedValue = newSource
@@ -756,14 +795,22 @@ struct MarkdownEditor: NSViewRepresentable {
         }
 
         private func restore(_ value: String, selection: NSRange) {
+            let cell = textView?.activeTableCell
+            let cellSelection = cell?.textView.selectedRange()
+            textView?.finishTableCellEditing(notify: false)
+            liveCellEdit = nil
             let previous = source, previousSelection = sourceSelection
-            finishTableCellEditing()
             textView?.undoManager?.registerUndo(withTarget: self) { target in target.restore(previous, selection: previousSelection) }
+            remapEditingBlock(from: source, to: value)
             source = value; sourceRevision &+= 1; text.wrappedValue = value
             refresh(preserving: selection)
+            if let cell {
+                textView?.beginTableCellEditing(sourceLocation: cell.sourceLocation, row: cell.row, column: cell.column, selection: cellSelection)
+            }
         }
 
         func setFindVisible(_ visible: Bool) {
+            textView?.finishTableCellEditing()
             guard revealAll != visible else { return }
             if isFindReplacementBatch { revealAll = visible; return }
             let currentSelection = sourceSelection

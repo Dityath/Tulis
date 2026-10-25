@@ -24,18 +24,12 @@ private final class WindowCanvasView: NSView {
         super.viewDidMoveToWindow()
         NotificationCenter.default.removeObserver(self)
         guard let window else { return }
-        NotificationCenter.default.addObserver(
-            self,
-            selector: #selector(windowFullScreenDidChange(_:)),
-            name: NSWindow.didEnterFullScreenNotification,
-            object: window
-        )
-        NotificationCenter.default.addObserver(
-            self,
-            selector: #selector(windowFullScreenDidChange(_:)),
-            name: NSWindow.didExitFullScreenNotification,
-            object: window
-        )
+        for name in [NSWindow.didEnterFullScreenNotification, NSWindow.didExitFullScreenNotification,
+                     NSWindow.didBecomeKeyNotification, NSWindow.didBecomeMainNotification] {
+            NotificationCenter.default.addObserver(self, selector: #selector(windowPresentationDidChange(_:)), name: name, object: window)
+        }
+        NotificationCenter.default.addObserver(self, selector: #selector(windowPresentationDidChange(_:)),
+                                               name: NSApplication.didBecomeActiveNotification, object: nil)
         configureWindow()
     }
 
@@ -43,8 +37,10 @@ private final class WindowCanvasView: NSView {
         NotificationCenter.default.removeObserver(self)
     }
 
-    @objc private func windowFullScreenDidChange(_ notification: Notification) {
+    @objc private func windowPresentationDidChange(_ notification: Notification) {
         configureWindow()
+        // SwiftUI/AppKit may restore titlebar properties later in activation.
+        DispatchQueue.main.async { [weak self] in self?.configureWindow() }
     }
 
     func configureWindow() {

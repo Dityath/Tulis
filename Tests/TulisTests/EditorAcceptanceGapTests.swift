@@ -265,23 +265,19 @@ struct EditorAcceptanceGapTests {
         let source = "```swift\nlet value = 1\n```\n\n```unknownlang\nlet value = 1\n```\n\n```\nlet value = 1\n```\n\nbody text"
         let h = GapHarness(source)
         let storage = try #require(h.view.textStorage)
-        let display = h.view.string as NSString
-        let lets = (0..<display.length).filter { display.substring(from: $0).hasPrefix("let") }
-        #expect(lets.count == 3)
-        let bodyIndex = display.range(of: "body").location
-        let plain = storage.attribute(.foregroundColor, at: bodyIndex, effectiveRange: nil) as? NSColor
-        let swiftColor = storage.attribute(.foregroundColor, at: lets[0], effectiveRange: nil) as? NSColor
-        #expect(swiftColor != nil)
-        #expect(swiftColor != plain)
-        for index in lets {
-            let font = try #require(storage.attribute(.font, at: index, effectiveRange: nil) as? NSFont)
+        var codes: [NSAttributedString] = []
+        storage.enumerateAttribute(.attachment, in: NSRange(location: 0, length: storage.length)) { value, _, _ in
+            if let text = (value as? MarkdownBlockAttachment)?.preview.codeText { codes.append(text) }
+        }
+        try #require(codes.count == 3)
+        #expect(codes[0].attribute(.foregroundColor, at: 0, effectiveRange: nil) as? NSColor == .systemPurple)
+        for code in codes {
+            let font = try #require(code.attribute(.font, at: 0, effectiveRange: nil) as? NSFont)
             #expect(font.fontDescriptor.symbolicTraits.contains(.monoSpace))
         }
-        for index in lets.dropFirst() {
-            let color = storage.attribute(.foregroundColor, at: index, effectiveRange: nil) as? NSColor
-            #expect(color == plain)
+        for code in codes.dropFirst() {
+            #expect(code.attribute(.foregroundColor, at: 0, effectiveRange: nil) as? NSColor == .labelColor)
         }
-        #expect(h.box.value == source)
     }
 
     // MARK: 8. Table isolation

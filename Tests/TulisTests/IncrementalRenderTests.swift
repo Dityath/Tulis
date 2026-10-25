@@ -129,7 +129,7 @@ struct IncrementalRenderTests {
         for index in 1..<after.count { #expect(after[index].value === before[index].value) }
     }
 
-    @Test("the table grid view is hosted inside a per-provider container")
+    @Test("table previews have independent provider views")
     func tableGridSurvivesProviderReplacement() throws {
         let h = IncrementalHarness(source)
         let table = try #require(h.attachments().compactMap { $0.value as? MarkdownTableAttachment }.first)
@@ -137,7 +137,8 @@ struct IncrementalRenderTests {
         let second = table.makeHostView()
         #expect(first !== second)
         let grid = try #require(second.subviews.first)
-        #expect(first.subviews.isEmpty)
+        #expect(first.subviews.count >= 1)
+        #expect(first.subviews.first !== grid)
         first.removeFromSuperview()
         #expect(grid.superview === second)
     }

@@ -13,6 +13,7 @@ final class EditorPresentation {
     private var taskAttachments: [Int: MarkdownTaskAttachment] = [:]
     private var tableAttachments: [Int: MarkdownTableAttachment] = [:]
     private var imageAttachments: [Int: MarkdownImageAttachment] = [:]
+    private var blockAttachments: [String: MarkdownBlockAttachment] = [:]
     private var ruleAttachments: [Int: NSTextAttachment] = [:]
     private struct AssetKey: Hashable {
         let path: String
@@ -61,6 +62,8 @@ final class EditorPresentation {
         documentURL: URL?,
         revealAll: Bool,
         forcedRenderedTableRanges: [NSRange] = [],
+        editingBlockRange: NSRange? = nil,
+        onEditBlock: ((NSRange) -> Void)? = nil,
         onAssetsReady: @escaping () -> Void = {},
         onReplaceSource: @escaping (NSRange, String) -> Void
     ) -> (projection: MarkdownProjection, text: NSAttributedString) {
@@ -119,9 +122,11 @@ final class EditorPresentation {
             analysis: analysis,
             selection: selection,
             revealAll: revealAll,
-            renderedImageRanges: imageRanges,
+            renderedImageRanges: onEditBlock == nil ? imageRanges : analysis.images.map(\.range),
             renderedTableRanges: validTables.compactMap { $0?.0 },
-            forcedRenderedTableRanges: forcedRenderedTableRanges
+            forcedRenderedTableRanges: forcedRenderedTableRanges,
+            explicitBlockEditing: onEditBlock != nil,
+            editingBlockRange: editingBlockRange
         )
 
         let result = NSMutableAttributedString(string: projection.string, attributes: EditorTheme.baseAttributes)
@@ -159,8 +164,17 @@ final class EditorPresentation {
             imageURLs: imageURLs,
             decodedImages: decodedImages,
             onReplaceSource: onReplaceSource,
+            onEditBlock: onEditBlock,
             to: result
         )
+        if let editingBlockRange, let range = projection.displayRange(forSourceRange: editingBlockRange), range.length > 0 {
+            result.setAttributes([.font: EditorTheme.codeFont, .foregroundColor: NSColor.labelColor,
+                                  .paragraphStyle: EditorTheme.codeParagraph], range: range)
+            let firstLine = (result.string as NSString).lineRange(for: NSRange(location: range.location, length: 0))
+            let paragraph = EditorTheme.codeParagraph.mutableCopy() as! NSMutableParagraphStyle
+            paragraph.paragraphSpacingBefore = 34
+            result.addAttribute(.paragraphStyle, value: paragraph, range: firstLine)
+        }
         return (projection, result)
     }
 
@@ -225,7 +239,8 @@ final class EditorPresentation {
         return tokens
     }
 
-    private func applyAttachments(analysis: MarkdownAnalysis, projection: MarkdownProjection, validTables: [(NSRange, MarkdownTable)?], tableSessionsByID: [Int: MarkdownTableSession], imageURLs: [Int: URL], decodedImages: [Int: NSImage], onReplaceSource: @escaping (NSRange, String) -> Void, to text: NSMutableAttributedString) {
+    private func applyAttachments(analysis: MarkdownAnalysis, projection: MarkdownProjection, validTables: [(NSRange, MarkdownTable)?], tableSessionsByID: [Int: MarkdownTableSession], imageURLs: [Int: URL], decodedImages: [Int: NSImage], onReplaceSource: @escaping (NSRange, String) -> Void, onEditBlock: ((NSRange) -> Void)?, to text: NSMutableAttributedString) {
+        var blocks: [String: MarkdownBlockAttachment] = [:]
         var tasks: [Int: MarkdownTaskAttachment] = [:]
         var tables: [Int: MarkdownTableAttachment] = [:]
         var images: [Int: MarkdownImageAttachment] = [:]
@@ -248,6 +263,26 @@ final class EditorPresentation {
                 }
                 tasks[ordinal] = task
                 native = task
+            case .image(let imageID) where onEditBlock != nil:
+                let info = analysis.images[imageID]
+                let image = decodedImages[imageID]
+                let key = "image:\(imageID):\(info.destination):\(info.alt):\(image.map { ObjectIdentifier($0).hashValue } ?? 0)"
+                let attachment = blockAttachments[key] ?? MarkdownBlockAttachment(
+                    preview: MarkdownBlockPreview(content: .image(image, alt: info.alt, status: "Gambar belum tersedia. Edit untuk memeriksa path."), onEdit: {}), sourceRange: segment.sourceRange)
+                attachment.sourceRange = segment.sourceRange
+                attachment.preview.onEdit = { onEditBlock?(segment.sourceRange) }
+                blocks[key] = attachment
+                native = attachment
+            case .code(let codeID):
+                let code = analysis.codeBlocks[codeID]
+                let raw = (analysis.source as NSString).substring(with: code.contentRange)
+                let key = "code:\(codeID):\(code.language ?? ""):\(raw)"
+                let attachment = blockAttachments[key] ?? MarkdownBlockAttachment(
+                    preview: MarkdownBlockPreview(content: .code(raw, language: code.language), onEdit: {}), sourceRange: segment.sourceRange)
+                attachment.sourceRange = segment.sourceRange
+                attachment.preview.onEdit = { onEditBlock?(segment.sourceRange) }
+                blocks[key] = attachment
+                native = attachment
             case .image(let imageID):
                 guard imageURLs[imageID] != nil, let image = decodedImages[imageID] else { continue }
                 let ordinal = images.count
@@ -259,12 +294,12 @@ final class EditorPresentation {
                       let session = tableSessionsByID[tableID] else { continue }
                 let table: MarkdownTableAttachment
                 if let existing = tableAttachments[tableID], existing.session === session,
-                   existing.preferredHeight == MarkdownTableAttachment.height(for: session.table) {
+                   case .table(let previous) = existing.preview.content, previous == session.table {
                     table = existing
                 } else {
                     table = MarkdownTableAttachment(session: session)
                 }
-                table.updateFallbackImageIfNeeded()
+                table.preview.onEdit = { onEditBlock?(segment.sourceRange) }
                 tables[tableID] = table
                 native = table
             case .thematicBreak:
@@ -279,10 +314,13 @@ final class EditorPresentation {
                 native = rule
             }
             if let native {
+                text.removeAttribute(.tulisCodeBlock, range: segment.displayRange)
+                text.removeAttribute(.tulisInlineCode, range: segment.displayRange)
                 text.addAttribute(.attachment, value: native, range: segment.displayRange)
                 text.addAttribute(.font, value: EditorTheme.bodyFont, range: segment.displayRange)
             }
         }
+        blockAttachments = blocks
         taskAttachments = tasks
         tableAttachments = tables
         imageAttachments = images

@@ -60,134 +60,27 @@ struct CodeStylingTests {
     After paragraph.
     """
 
-    @Test("code attributes follow hidden and visible fenced-block projections")
+    @Test("code preview keeps syntax colors and only Edit reveals fences")
     func customAttributesAcrossProjections() throws {
         let h = CodeStylingHarness(source)
         let storage = try #require(h.view.textStorage)
-
         let inline = h.range("small code")
-        #expect(inline.location != NSNotFound)
         #expect(storage.attribute(.tulisInlineCode, at: inline.location, effectiveRange: nil) as? Bool == true)
-        #expect(storage.attribute(.tulisCodeBlock, at: inline.location, effectiveRange: nil) == nil)
-        #expect(storage.attribute(.backgroundColor, at: inline.location, effectiveRange: nil) == nil)
-
-        let codeText = h.range("let answer = 42")
-        #expect(codeText.location != NSNotFound)
-        #expect(storage.attribute(.tulisCodeBlock, at: codeText.location, effectiveRange: nil) as? Int != nil)
-        #expect(storage.attribute(.tulisInlineCode, at: codeText.location, effectiveRange: nil) == nil)
-        #expect(storage.attribute(.backgroundColor, at: codeText.location, effectiveRange: nil) == nil)
-        #expect(!h.view.string.contains("```"), "inactive projection hides fenced markers")
-
-        // The blank body paragraph is a real code-block line, not an unstyled gap.
-        let blankBody = (h.view.string as NSString).range(of: "\n\n", options: [], range: NSRange(location: codeText.location, length: h.view.string.utf16.count - codeText.location))
-        #expect(blankBody.location != NSNotFound)
-        let blankLineStart = blankBody.location + 1
-        #expect(storage.attribute(.tulisCodeBlock, at: blankLineStart, effectiveRange: nil) as? Int != nil)
-
-        let plain = h.range("Before paragraph")
-        #expect(storage.attribute(.tulisCodeBlock, at: plain.location, effectiveRange: nil) == nil)
-        #expect(storage.attribute(.tulisInlineCode, at: plain.location, effectiveRange: nil) == nil)
-
-        let sourceFence = (source as NSString).range(of: "```").location
-        h.coordinator.refresh(preserving: NSRange(location: sourceFence + 1, length: 0))
-        let activeStorage = try #require(h.view.textStorage)
-        let visibleFence = h.range("```")
-        #expect(visibleFence.location != NSNotFound, "active projection shows fenced markers")
-        #expect(activeStorage.attribute(.tulisCodeBlock, at: visibleFence.location, effectiveRange: nil) as? Int != nil)
-        #expect(activeStorage.attribute(.tulisCodeBlock, at: visibleFence.location + 2, effectiveRange: nil) as? Int != nil)
-        let activeCode = h.range("let answer = 42")
-        #expect(activeStorage.attribute(.tulisCodeBlock, at: activeCode.location, effectiveRange: nil) as? Int != nil)
-        #expect(activeStorage.attribute(.backgroundColor, at: visibleFence.location, effectiveRange: nil) == nil)
-        #expect(activeStorage.attribute(.backgroundColor, at: activeCode.location, effectiveRange: nil) == nil)
-        let activePlain = h.range("Before paragraph")
-        #expect(activeStorage.attribute(.tulisCodeBlock, at: activePlain.location, effectiveRange: nil) == nil)
-    }
-
-    @Test("fenced code paints its line background beyond the glyphs")
-    func fencedCodeBackgroundIsPainted() throws {
-        let h = CodeStylingHarness(source)
-        let sourceCode = (source as NSString).range(of: "let answer = 42")
-        #expect(sourceCode.location != NSNotFound)
-        h.coordinator.refresh(preserving: NSRange(location: sourceCode.location + 1, length: 0))
-        #expect(h.view.string.contains("```"), "source selection activates the visible-fence projection")
-        let activeStorage = try #require(h.view.textStorage)
-        let code = h.range("let answer = 42")
-        #expect(code.location != NSNotFound)
-        #expect(activeStorage.attribute(.tulisCodeBlock, at: code.location, effectiveRange: nil) as? Int != nil,
-                "the displayed code location must carry its code-block identity")
-        h.window.displayIfNeeded()
-        h.view.layoutSubtreeIfNeeded()
-        let manager = try #require(h.view.textLayoutManager, "Editor must remain on TextKit 2")
-        let contentManager = try #require(manager.textContentManager)
-        manager.ensureLayout(for: contentManager.documentRange)
-        manager.textViewportLayoutController.layoutViewport()
-
-        let fragmentLocation = try #require(contentManager.location(contentManager.documentRange.location, offsetBy: code.location))
-        let fragment = try #require(manager.textLayoutFragment(for: fragmentLocation))
-        #expect(fragment.state == .layoutAvailable)
-        let line = try #require(fragment.textLineFragment(for: fragmentLocation, isUpstreamAffinity: false))
-        let textElement = try #require(fragment.textElement)
-        let elementRange = try #require(textElement.elementRange)
-        let elementStart = contentManager.offset(from: contentManager.documentRange.location, to: elementRange.location)
-        let elementEnd = contentManager.offset(from: contentManager.documentRange.location, to: elementRange.endLocation)
-        #expect(elementStart >= 0 && elementEnd >= elementStart)
-        let elementText = (h.view.string as NSString).substring(with: NSRange(location: elementStart, length: elementEnd - elementStart))
-        let elementCode = (elementText as NSString).range(of: "let answer = 42")
-        #expect(elementCode.location != NSNotFound, "layout element text must contain the target code")
-        #expect(elementStart + elementCode.location == code.location,
-                "element/document coordinates must resolve to the displayed code range")
-        let lineRange = line.characterRange
-        #expect(lineRange.location <= elementCode.location && NSMaxRange(lineRange) >= NSMaxRange(elementCode),
-                "line.characterRange must cover the target code in the text element coordinate basis")
-        let lineText = (elementText as NSString).substring(with: lineRange)
-        #expect(lineText.contains("let answer = 42"), "the selected layout line must correspond to target code content")
-        // NSTextLineFragment's character index is relative to its text element; translate the
-        // global displayed/document coordinate through elementRange before querying its geometry.
-        let localLineEnd = NSMaxRange(lineRange)
-        let lineEndX = CGFloat(line.locationForCharacter(at: localLineEnd).x) + fragment.layoutFragmentFrame.minX + h.view.textContainerOrigin.x
-        let textContainerRight = h.view.textContainerOrigin.x + (h.view.textContainer?.size.width ?? 0)
-        #expect(lineEndX + 12 < textContainerRight, "code line must leave a deterministic sampling patch to its right")
-
-        let lineRect = line.typographicBounds.offsetBy(dx: fragment.layoutFragmentFrame.minX + h.view.textContainerOrigin.x,
-                                                       dy: fragment.layoutFragmentFrame.minY + h.view.textContainerOrigin.y)
-        let codePatch = NSRect(x: lineEndX + 3, y: lineRect.midY - 3, width: 8, height: 6)
-        let openingFence = h.range("```swift")
-        #expect(openingFence.location != NSNotFound, "active projection must expose the opening fence")
-        let openingLocation = try #require(contentManager.location(contentManager.documentRange.location, offsetBy: openingFence.location))
-        let openingFragment = try #require(manager.textLayoutFragment(for: openingLocation))
-        let openingBlockRect = NSRect(x: openingFragment.layoutFragmentFrame.minX + h.view.textContainerOrigin.x - 8,
-                                      y: openingFragment.layoutFragmentFrame.minY + h.view.textContainerOrigin.y + openingFragment.renderingSurfaceBounds.minY,
-                                      width: max(h.view.textContainer?.size.width ?? 0, openingFragment.renderingSurfaceBounds.width) + 16,
-                                      height: openingFragment.renderingSurfaceBounds.height)
-        let codeBlockRect = NSRect(x: fragment.layoutFragmentFrame.minX + h.view.textContainerOrigin.x - 8,
-                                   y: fragment.layoutFragmentFrame.minY + h.view.textContainerOrigin.y + fragment.renderingSurfaceBounds.minY,
-                                   width: max(h.view.textContainer?.size.width ?? 0, fragment.renderingSurfaceBounds.width) + 16,
-                                   height: fragment.renderingSurfaceBounds.height)
-        #expect(codeBlockRect.contains(codePatch), "right-of-glyphs sample must remain inside the code-block background rect")
-        // The paragraph immediately following the block is outside its rounded rectangle.
-        let after = h.range("After paragraph")
-        let afterLocation = try #require(contentManager.location(contentManager.documentRange.location, offsetBy: after.location))
-        let afterFragment = try #require(manager.textLayoutFragment(for: afterLocation))
-        let afterLine = try #require(afterFragment.textLineFragment(for: afterLocation, isUpstreamAffinity: false))
-        let outsideRect = afterLine.typographicBounds.offsetBy(dx: afterFragment.layoutFragmentFrame.minX + h.view.textContainerOrigin.x,
-                                                               dy: afterFragment.layoutFragmentFrame.minY + h.view.textContainerOrigin.y)
-        #expect(!codeBlockRect.intersects(outsideRect), "comparison paragraph line must be outside the code-block rect")
-        let outsidePatch = NSRect(x: codePatch.minX, y: outsideRect.midY - 3, width: codePatch.width, height: codePatch.height)
-        #expect(outsidePatch.minX == codePatch.minX, "comparison patch must use the same x coordinate")
-        let roundedTopLeftPoint = NSPoint(x: openingBlockRect.minX + 0.5, y: openingBlockRect.minY + 0.5)
-        #expect(openingBlockRect.contains(roundedTopLeftPoint), "rounded-corner sample must be within the opening-fence code-block bounds")
-        let bitmap = try #require(h.view.bitmapImageRepForCachingDisplay(in: h.view.bounds))
-        h.view.cacheDisplay(in: h.view.bounds, to: bitmap)
-        let scaleX = CGFloat(bitmap.pixelsWide) / h.view.bounds.width
-        let scaleY = CGFloat(bitmap.pixelsHigh) / h.view.bounds.height
-        let codeColor = try patchAverage(bitmap, rect: codePatch, scaleX: scaleX, scaleY: scaleY)
-        let outsideColor = try patchAverage(bitmap, rect: outsidePatch, scaleX: scaleX, scaleY: scaleY)
-        #expect(colorDistance(codeColor, outsideColor) > 0.025,
-                "bitmap patch to the right of fenced code should differ from nearby editor background; code=\(codeColor), outside=\(outsideColor)")
-        #expect(h.view.bounds.contains(roundedTopLeftPoint), "rounded-corner pixel must remain within the editor viewport")
-        let cornerColor = try pixelColor(at: roundedTopLeftPoint, bitmap: bitmap, scaleX: scaleX, scaleY: scaleY)
-        #expect(colorDistance(cornerColor, outsideColor) < 0.025,
-                "fenced code top-left corner must retain editor background outside the rounded path; corner=\(cornerColor), outside=\(outsideColor)")
+        var block: MarkdownBlockAttachment?
+        storage.enumerateAttribute(.attachment, in: NSRange(location: 0, length: storage.length)) { value, _, _ in
+            if let value = value as? MarkdownBlockAttachment { block = value }
+        }
+        let attachment = try #require(block)
+        let code = try #require(attachment.preview.codeText)
+        #expect(code.string == "let answer = 42\n\nprint(answer)\n")
+        #expect(code.attribute(.foregroundColor, at: 0, effectiveRange: nil) as? NSColor == .systemPurple)
+        h.coordinator.refresh(preserving: NSRange(location: attachment.sourceRange.location + 2, length: 0))
+        #expect(!h.view.string.contains("```"))
+        attachment.preview.onEdit()
+        #expect(h.view.string.contains("```swift"))
+        #expect(h.view.string.contains("let answer = 42"))
+        h.coordinator.finishBlockEditing()
+        #expect(!h.view.string.contains("```"))
     }
 
     @Test("inline code paints padded pixels with a rounded corner")

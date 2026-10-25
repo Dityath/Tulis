@@ -184,7 +184,7 @@ struct TextStorageDiffTests {
         let before = harness.attachments()
         let tableBefore = try #require(before.first(where: { $0.value is MarkdownTableAttachment })?.value)
         let imageBefore = try #require(before.first(where: { isImageAttachment($0.value) })?.value)
-        #expect(before.count == 2)
+        #expect(before.count == 3)
 
         let insertion = try #require((harness.view.string as NSString).range(of: "Editable paragraph.").location != NSNotFound ? (harness.view.string as NSString).range(of: "Editable paragraph.").location + 8 : nil)
         harness.view.setSelectedRange(NSRange(location: insertion, length: 0))
@@ -194,7 +194,7 @@ struct TextStorageDiffTests {
         #expect(harness.source.value.contains("![sample](sample.png)"))
         #expect(harness.source.value.contains("let answer = 42"))
         let after = harness.attachments()
-        #expect(after.count == 2)
+        #expect(after.count == 3)
         #expect(after.first(where: { $0.value is MarkdownTableAttachment })?.value === tableBefore)
         #expect(after.first(where: { isImageAttachment($0.value) })?.value === imageBefore)
     }
@@ -279,7 +279,10 @@ struct TextStorageDiffTests {
         attachments.contains { isImageAttachment($0.value) }
     }
 
+    @MainActor
     private func isImageAttachment(_ attachment: NSTextAttachment) -> Bool {
-        String(describing: type(of: attachment)).contains("MarkdownImageAttachment")
+        guard let block = attachment as? MarkdownBlockAttachment,
+              case .image(let image, _, _) = block.preview.content else { return false }
+        return image != nil
     }
 }

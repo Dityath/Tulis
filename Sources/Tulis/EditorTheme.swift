@@ -68,10 +68,10 @@ enum EditorTheme {
 
     static func configure(window: NSWindow) {
         guard window.styleMask.contains(.titled) else { return }
-        window.styleMask.insert(.fullSizeContentView)
+        if !window.styleMask.contains(.fullSizeContentView) { window.styleMask.insert(.fullSizeContentView) }
         window.titlebarAppearsTransparent = true
         window.titlebarSeparatorStyle = .none
-        window.titleVisibility = .visible
+        window.titleVisibility = .hidden
         window.backgroundColor = canvasColor
     }
 

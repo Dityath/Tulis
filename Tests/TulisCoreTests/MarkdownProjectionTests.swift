@@ -180,3 +180,37 @@ import Testing
         #expect(Set(filteredHidden.map { "\($0.location):\($0.length)" }) == Set(filteredExpected.map { "\($0.location):\($0.length)" }), "selection \(selection)")
     }
 }
+
+@Test func explicitBlocksDoNotRevealOnCaretOrSelection() {
+    let source = "| A | B |\n| --- | --- |\n| one | two |\n\n![alt](missing.png)\n\n```swift\nlet n = 1\n```"
+    let analysis = MarkdownAnalysis(source: source)
+    for selection in [NSRange(location: 0, length: 0), NSRange(location: 0, length: source.utf16.count)] {
+        let projection = MarkdownProjection(analysis: analysis, selection: selection, explicitBlockEditing: true)
+        #expect(projection.attachments.count == 3)
+        #expect(!projection.string.contains("```"))
+        #expect(!projection.string.contains("| --- |"))
+        #expect(!projection.string.contains("!["))
+        let full = projection.sourceRange(forDisplayRange: NSRange(location: 0, length: projection.string.utf16.count))
+        #expect(full == NSRange(location: 0, length: source.utf16.count))
+    }
+}
+
+@Test func explicitEditRevealsEntireBlockButLeavesOthersRendered() throws {
+    let source = "| A | B |\n| --- | --- |\n| **one** | `two` |\n\n![alt](missing.png)\n\n```swift\nlet n = 1\n```"
+    let analysis = MarkdownAnalysis(source: source)
+    let range = try #require(analysis.tables.first?.range)
+    let projection = MarkdownProjection(analysis: analysis, selection: NSRange(location: source.utf16.count, length: 0), explicitBlockEditing: true, editingBlockRange: range)
+    #expect(projection.string.contains("**one**"))
+    #expect(projection.string.contains("`two`"))
+    #expect(projection.attachments.count == 2)
+    let display = try #require(projection.displayRange(forSourceRange: range))
+    #expect((projection.string as NSString).substring(with: display) == (source as NSString).substring(with: range))
+}
+
+@Test func explicitEditKeepsTemporarilyInvalidSourceLiteral() {
+    let source = "**unfinished table**\n\n- [ ] task\n\n---\n\n![alt](missing.png)"
+    let range = NSRange(location: 0, length: source.utf16.count)
+    let projection = MarkdownProjection(analysis: MarkdownAnalysis(source: source), selection: NSRange(location: 0, length: 0), explicitBlockEditing: true, editingBlockRange: range)
+    #expect(projection.string == source)
+    #expect(projection.attachments.isEmpty)
+}

@@ -6,6 +6,7 @@ public enum MarkdownAttachment: Equatable, Sendable {
     case task(itemID: Int, checked: Bool)
     case image(imageID: Int)
     case table(tableID: Int)
+    case code(codeID: Int)
     case thematicBreak
 }
 
@@ -32,7 +33,7 @@ public struct MarkdownProjection: Sendable {
     public let segments: [MarkdownProjectionSegment]
     public let attachments: [MarkdownAttachment]
 
-    public init(analysis: MarkdownAnalysis, selection: NSRange, revealAll: Bool = false, renderImages: Bool = true, renderTables: Bool = true, renderedImageRanges: [NSRange]? = nil, renderedTableRanges: [NSRange]? = nil, forcedRenderedTableRanges: [NSRange] = []) {
+    public init(analysis: MarkdownAnalysis, selection: NSRange, revealAll: Bool = false, renderImages: Bool = true, renderTables: Bool = true, renderedImageRanges: [NSRange]? = nil, renderedTableRanges: [NSRange]? = nil, forcedRenderedTableRanges: [NSRange] = [], explicitBlockEditing: Bool = false, editingBlockRange: NSRange? = nil) {
         self.analysis=analysis; self.selection=selection; self.revealAll=revealAll; self.renderImages=renderImages; self.renderTables=renderTables
         self.renderedImageRanges=renderedImageRanges; self.renderedTableRanges=renderedTableRanges
         self.forcedRenderedTableRanges=forcedRenderedTableRanges
@@ -49,6 +50,14 @@ public struct MarkdownProjection: Sendable {
         func allowed(_ range:NSRange, _ allowlist:[NSRange]?) -> Bool {
             guard let allowlist else { return true }
             return allowlist.contains(range)
+        }
+        func editing(_ range: NSRange) -> Bool {
+            guard let editingBlockRange else { return false }
+            return NSIntersectionRange(range, editingBlockRange).length > 0
+                || (editingBlockRange.length == 0 && range.location == editingBlockRange.location)
+        }
+        func renderedBlock(_ range: NSRange) -> Bool {
+            explicitBlockEditing ? !editing(range) : !active(range)
         }
         var hidden: [NSRange] = []
         if !revealAll {
@@ -79,18 +88,27 @@ public struct MarkdownProjection: Sendable {
             }
         }
         if !revealAll {
-            if renderImages { for image in analysis.images where allowed(image.range, renderedImageRanges) && !active(image.range) { hidden.append(image.range) } }
+            if renderImages { for image in analysis.images where allowed(image.range, renderedImageRanges) && renderedBlock(image.range) { hidden.append(image.range) } }
         }
         // Tables remain a single attachment while editing elsewhere; source is revealed on selection.
         var substitutions: [(NSRange, MarkdownAttachment)] = []
         if renderImages {
-            for (i,image) in analysis.images.enumerated() where allowed(image.range, renderedImageRanges) && !active(image.range) && !revealAll { substitutions.append((image.range,.image(imageID:i))) }
+            for (i,image) in analysis.images.enumerated() where allowed(image.range, renderedImageRanges) && renderedBlock(image.range) && !revealAll { substitutions.append((image.range,.image(imageID:i))) }
         }
         if renderTables {
-            for (i,table) in analysis.tables.enumerated() where allowed(table.range, renderedTableRanges) && (!active(table.range) || forcedRenderedTableRanges.contains(table.range)) && !revealAll { substitutions.append((table.range,.table(tableID:i))) }
+            for (i,table) in analysis.tables.enumerated() where allowed(table.range, renderedTableRanges) && (renderedBlock(table.range) || forcedRenderedTableRanges.contains(table.range)) && !revealAll { substitutions.append((table.range,.table(tableID:i))) }
         }
-        for range in analysis.thematicBreaks where !active(range) && !revealAll { substitutions.append((range,.thematicBreak)) }
-        for item in analysis.listItems where item.checkboxRange != nil && !active(item.range) && !revealAll {
+        if explicitBlockEditing && !revealAll {
+            for (index, code) in analysis.codeBlocks.enumerated() where !editing(code.range) {
+                substitutions.append((code.range, .code(codeID: index)))
+            }
+        }
+        // Keep the complete source visible until Done, even while temporarily invalid.
+        if let editingBlockRange {
+            hidden.removeAll { NSIntersectionRange($0, editingBlockRange).length > 0 }
+        }
+        for range in analysis.thematicBreaks where !active(range) && !editing(range) && !revealAll { substitutions.append((range,.thematicBreak)) }
+        for item in analysis.listItems where item.checkboxRange != nil && !active(item.range) && !editing(item.range) && !revealAll {
             substitutions.append((item.checkboxRange!, .task(itemID:item.id, checked:item.checkbox == .checked)))
         }
         substitutions.sort { $0.0.location < $1.0.location }
@@ -115,7 +133,7 @@ public struct MarkdownProjection: Sendable {
         for h in hidden { events.append((h,.hidden,"")) }
         for (r,a) in substitutions { events.append((r,.attachment(a),"\u{FFFC}")); attachments.append(a) }
         // List marker replacement keeps a readable bullet/number and nesting indentation.
-        for item in analysis.listItems where !active(item.range) && !revealAll {
+        for item in analysis.listItems where !active(item.range) && !editing(item.range) && !revealAll {
             let visual = String(repeating:" ",count:item.depth*2) + item.marker
             events.append((item.markerRange,.listPrefix,visual))
             if let checkbox = item.checkboxRange { _ = checkbox }

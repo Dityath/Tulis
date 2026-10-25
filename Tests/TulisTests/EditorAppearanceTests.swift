@@ -1,6 +1,7 @@
 import AppKit
 import SwiftUI
 import Testing
+import TulisCore
 @testable import Tulis
 
 @MainActor
@@ -173,12 +174,13 @@ struct EditorAppearanceTests {
         #expect(bodyParagraph.lineSpacing == 5)
         #expect(bodyParagraph.paragraphSpacing == 10)
 
-        let code = display.range(of: "let focus")
-        let codeFont = try #require(storage.attribute(.font, at: code.location, effectiveRange: nil) as? NSFont)
-        let codeParagraph = try #require(storage.attribute(.paragraphStyle, at: code.location, effectiveRange: nil) as? NSParagraphStyle)
-        #expect(codeFont == EditorTheme.codeFont)
-        #expect(codeParagraph.lineSpacing == 0)
-        #expect(storage.attribute(.backgroundColor, at: code.location, effectiveRange: nil) == nil)
+        var code: MarkdownBlockAttachment?
+        storage.enumerateAttribute(.attachment, in: NSRange(location: 0, length: storage.length)) { value, _, _ in
+            if let block = value as? MarkdownBlockAttachment, case .code = block.preview.content { code = block }
+        }
+        let preview = try #require(code?.preview.codeText)
+        #expect(preview.attribute(.font, at: 0, effectiveRange: nil) as? NSFont == EditorTheme.codeFont)
+        #expect(preview.string.contains("let focus"))
     }
 
     @Test("document titlebar shares canvas while preserving native controls")
@@ -196,7 +198,7 @@ struct EditorAppearanceTests {
         #expect(window.titlebarSeparatorStyle == .none)
         #expect(window.backgroundColor == EditorTheme.canvasColor)
         #expect(window.title == "Draft.md")
-        #expect(window.titleVisibility == .visible)
+        #expect(window.titleVisibility == .hidden)
         #expect(window.standardWindowButton(.closeButton) != nil)
         #expect(window.styleMask.contains(.fullSizeContentView))
     }
@@ -219,13 +221,39 @@ struct EditorAppearanceTests {
         window.styleMask.remove(.fullSizeContentView)
         window.titlebarAppearsTransparent = false
         window.titlebarSeparatorStyle = .automatic
-        window.titleVisibility = .hidden
+        window.titleVisibility = .visible
         NotificationCenter.default.post(name: NSWindow.didExitFullScreenNotification, object: window)
 
         #expect(window.styleMask.contains(.fullSizeContentView))
         #expect(window.titlebarAppearsTransparent)
         #expect(window.titlebarSeparatorStyle == .none)
-        #expect(window.titleVisibility == .visible)
+        #expect(window.titleVisibility == .hidden)
+    }
+
+    @Test("reactivation restores the hidden seamless titlebar")
+    func activationTitlebarRestoration() async {
+        let box = AppearanceSourceBox("")
+        let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 960, height: 720),
+                              styleMask: [.titled, .closable, .resizable], backing: .buffered, defer: false)
+        window.title = "Draft.md"
+        let content = NSHostingView(rootView: DocumentEditorView(text: box.binding))
+        window.contentView = content
+        content.layoutSubtreeIfNeeded()
+        for name in [NSWindow.didBecomeKeyNotification, NSWindow.didBecomeMainNotification, NSApplication.didBecomeActiveNotification] {
+            window.styleMask.remove(.fullSizeContentView)
+            window.titleVisibility = .visible
+            window.titlebarAppearsTransparent = false
+            NotificationCenter.default.post(name: name, object: name == NSApplication.didBecomeActiveNotification ? NSApp : window)
+            #expect(window.titleVisibility == .hidden)
+            #expect(window.titlebarAppearsTransparent)
+            // Simulate a later AppKit/SwiftUI presentation update in the same activation.
+            window.titleVisibility = .visible
+            for _ in 0..<3 { await Task.yield() }
+            #expect(window.titleVisibility == .hidden)
+            #expect(window.styleMask.contains(.fullSizeContentView))
+            #expect(window.title == "Draft.md")
+            #expect(window.standardWindowButton(.closeButton) != nil)
+        }
     }
 
     @Test("viewport resize updates insets without changing source or selection")
@@ -294,6 +322,93 @@ struct EditorAppearanceTests {
                 let data = try harness.bitmap()
                 #expect(data.count > 10_000)
                 try writeCaptureIfRequested(data, name: "\(appearanceName)-\(sizeName).png")
+            }
+        }
+    }
+
+    @Test("block previews and Markdown editing render in both appearances")
+    func blockModeSnapshots() throws {
+        let source = """
+        ### 2.1 Infrastruktur
+
+        | Item | Lokasi |
+        | --- | --- |
+        | Container `nats:2-alpine` | `compose.yml:8`, `infra/docker-compose.yml` |
+        | Env **NATS_URL** | `compose.yml` pada lima service |
+        | Library `github.com/nats-io/nats.go` | `go.mod` di gateway, master, dan transaction |
+        | Propagasi trace via header | `transaction/internal/logger/context.go` |
+
+        ```go
+        func connect() error {
+            return client.Connect("nats://localhost:4222")
+        }
+        ```
+
+        ![Diagram infrastruktur](missing.png)
+
+        Catatan setelah elemen.
+        """
+        for (name, appearance) in [("light", NSAppearance.Name.aqua), ("dark", .darkAqua)] {
+            for width: CGFloat in [560, 960] {
+                let h = AppearanceHarness(source: source, width: width, height: 1000, appearance: appearance)
+                func buttons(_ view: NSView) -> [NSButton] { (view as? NSButton).map { [$0] } ?? view.subviews.flatMap(buttons) }
+                h.view.needsLayout = true
+                h.layout()
+                let controls = buttons(h.view).filter { !$0.isHiddenOrHasHiddenAncestor }
+                #expect(controls.filter { $0.title == "Edit" }.count == 3)
+                #expect(controls.filter { $0.title == "Salin" }.count == 1)
+                try writeCaptureIfRequested(h.bitmap(), name: "blocks-\(name)-\(Int(width)).png")
+                let range = try #require(TulisCore.MarkdownAnalysis(source: source).tables.first?.range)
+                h.coordinator.beginBlockEditing(range)
+                h.layout()
+                let done = try #require(h.view.subviews.compactMap { $0 as? NSButton }.first { $0.title == "Selesai" })
+                #expect(!done.isHidden)
+                #expect(done.frame.width > 0)
+                try writeCaptureIfRequested(h.bitmap(), name: "editing-\(name)-\(Int(width)).png")
+                done.performClick(nil)
+                #expect(h.coordinator.editingBlockRange == nil)
+                #expect(h.box.value == source)
+            }
+        }
+    }
+
+    @Test("direct cell editing and hover icons retain the simple table layout")
+    func directCellSnapshots() throws {
+        let source = """
+        ### Infrastruktur
+
+        | Item | Lokasi |
+        | --- | --- |
+        | Container `nats:2-alpine` | `compose.yml:8`, `infra/docker-compose.yml` |
+        | Env **NATS_URL** | `compose.yml` pada lima service |
+        | Library `github.com/nats-io/nats.go` | `go.mod` di gateway, master, dan transaction |
+
+        Catatan setelah tabel.
+        """
+        for (name, appearance) in [("light", NSAppearance.Name.aqua), ("dark", .darkAqua)] {
+            for width: CGFloat in [560, 960] {
+                let h = AppearanceHarness(source: source, width: width, height: 800, appearance: appearance)
+                h.view.needsLayout = true
+                h.layout()
+                let toolbar = try #require(h.view.subviews.compactMap { $0 as? EditorBlockToolbar }.first)
+                toolbar.setHovered(false)
+                toolbar.setSelected(false)
+                try writeCaptureIfRequested(h.bitmap(), name: "cells-idle-\(name)-\(Int(width)).png")
+                toolbar.setHovered(true)
+                try writeCaptureIfRequested(h.bitmap(), name: "cells-hover-\(name)-\(Int(width)).png")
+                let range = try #require(MarkdownAnalysis(source: source).tables.first?.range)
+                h.view.beginTableCellEditing(sourceLocation: range.location, row: 2, column: 1)
+                let cell = try #require(h.view.activeTableCell)
+                cell.textView.setSelectedRange(NSRange(location: 13, length: 0))
+                h.layout()
+                try writeCaptureIfRequested(h.bitmap(), name: "cells-active-\(name)-\(Int(width)).png")
+                let original = cell.scroll.frame
+                h.resize(width: width + 100, height: 800)
+                #expect(h.view.activeTableCell === cell)
+                #expect(cell.scroll.frame != original)
+                #expect(h.window.firstResponder === cell.textView)
+                h.view.finishTableCellEditing()
+                #expect(h.box.value == source)
             }
         }
     }

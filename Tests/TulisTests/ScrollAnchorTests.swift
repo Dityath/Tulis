@@ -112,7 +112,6 @@ struct ScrollAnchorTests {
     private let visibleTargets = [
         AnchorTarget(display: "anchor prose", source: "anchor **prose**"),
         AnchorTarget(display: "anchor heading", source: "anchor heading"),
-        AnchorTarget(display: "anchorCode", source: "anchorCode"),
         AnchorTarget(display: "anchor list", source: "- anchor list item"),
     ]
 
@@ -286,7 +285,8 @@ struct ScrollAnchorTests {
         let tableSource = "| Name | Value |\n| --- | --- |\n| table | above viewport |"
         let tableSourceRange = (source as NSString).range(of: tableSource)
         #expect(tableSourceRange.location != NSNotFound, "Table source fixture missing")
-        #expect(h.view.string.contains(tableSource), "Table should remain raw Markdown while caret starts at document beginning")
+        h.coordinator.beginBlockEditing(tableSourceRange)
+        #expect(h.view.string.contains(tableSource), "Edit explicitly opens the table source")
         h.layoutForVisibleContent()
         h.layoutForVisibleContent()
         let target = h.displayRange("anchor prose")
@@ -308,7 +308,7 @@ struct ScrollAnchorTests {
         let baselineClipOriginY = h.scroll.contentView.bounds.origin.y
         let sourceProjectionLength = (h.view.string as NSString).length
         let tableSourceLength = tableSourceRange.length
-        h.coordinator.refresh()
+        h.coordinator.finishBlockEditing()
         h.view.layoutSubtreeIfNeeded()
         h.scroll.contentView.layoutSubtreeIfNeeded()
 

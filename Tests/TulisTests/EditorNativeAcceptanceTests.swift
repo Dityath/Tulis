@@ -500,21 +500,27 @@ struct EditorNativeAcceptanceTests {
         #expect(!(h.box.value as NSString).contains("\u{FFFC}"))
     }
 
-    @Test func missingImageStaysMarkdownThenRendersAfterDocumentURLRefresh() async throws {
+    @Test func missingImageShowsEditablePlaceholderThenLoadsAfterDocumentURLRefresh() async throws {
         let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
         try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: folder) }
         let document = folder.appendingPathComponent("note.md")
         let source = "![sample](photo.png)\n\noutside"
         let h = NativeEditorHarness(source)
-        #expect(!h.view.string.contains("\u{FFFC}"))
-        #expect(h.view.string.contains("![sample](photo.png)"))
+        let placeholder = try #require(h.firstAttachment() as? MarkdownBlockAttachment)
+        if case .image(let image, _, _) = placeholder.preview.content { #expect(image == nil) }
+        else { Issue.record("Missing image should retain an editable placeholder") }
 
         try nativeAcceptancePNG.write(to: folder.appendingPathComponent("photo.png"))
         h.coordinator.synchronize(source: source, documentURL: document)
         let deadline = ContinuousClock.now + .seconds(3)
-        while !h.view.string.contains("\u{FFFC}") && ContinuousClock.now < deadline { await Task.yield() }
-        #expect(h.view.string.contains("\u{FFFC}"))
+        func loaded() -> Bool {
+            guard let block = h.firstAttachment() as? MarkdownBlockAttachment,
+                  case .image(let image, _, _) = block.preview.content else { return false }
+            return image != nil
+        }
+        while !loaded() && ContinuousClock.now < deadline { await Task.yield() }
+        #expect(loaded())
         #expect(h.box.value == source)
     }
 }

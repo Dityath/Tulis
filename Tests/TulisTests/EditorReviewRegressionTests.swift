@@ -1,6 +1,7 @@
 import AppKit
 import SwiftUI
 import Testing
+import TulisCore
 @testable import Tulis
 
 @MainActor
@@ -123,53 +124,27 @@ struct EditorReviewRegressionTests {
         #expect(h.box.value == "one match, another match")
     }
 
-    @Test func tableFieldEditorCommitsOnTabBeforeNextCellEdit() throws {
+    @Test func tableMarkdownEditsPublishBeforeDoneAndKeepUndo() throws {
         let source = "| A | B |\n| --- | --- |\n| left | right |\n\noutside"
         let h = ReviewEditorHarness(source)
-        let undoManager = try #require(h.view.undoManager)
-        undoManager.groupsByEvent = false
-        let storage = try #require((h.view.textLayoutManager?.textContentManager as? NSTextContentStorage)?.attributedString)
-        let attachment = try #require(storage.attribute(.attachment, at: 0, effectiveRange: nil) as? MarkdownTableAttachment)
-        let location = try #require(h.view.textLayoutManager?.textContentManager?.documentRange.location)
-        let provider = try #require(attachment.viewProvider(for: h.view, location: location, textContainer: h.view.textContainer))
-        provider.loadView()
-        let tableView = try #require(provider.view)
-        h.window.contentView?.addSubview(tableView)
-        // The grid nests field controls under cell/stack views.
-        func descend(_ view: NSView) -> [NSTextField] { (view as? NSTextField).map { [$0] } ?? view.subviews.flatMap(descend) }
-        let allFields = descend(tableView)
-        #expect(allFields.count >= 4)
-        let first = try #require(allFields.first { $0.stringValue == "left" })
-        let second = try #require(allFields.first { $0.stringValue == "right" })
-        first.nextKeyView = second
-        second.nextKeyView = h.view
-        h.window.makeKeyAndOrderFront(nil)
-        defer {
-            h.window.makeFirstResponder(h.view)
-            h.window.orderOut(nil)
-        }
-        h.window.makeFirstResponder(first)
-        let firstEditor = try #require(first.currentEditor() as? NSTextView)
-        firstEditor.setSelectedRange(NSRange(location: 0, length: (firstEditor.string as NSString).length))
-        undoManager.beginUndoGrouping()
-        firstEditor.insertText("first edit", replacementRange: NSRange(location: 0, length: (firstEditor.string as NSString).length))
-        let tab = try #require(NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: [], timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: h.window.windowNumber, context: nil, characters: "\t", charactersIgnoringModifiers: "\t", isARepeat: false, keyCode: 48))
-        h.window.sendEvent(tab)
-        undoManager.endUndoGrouping()
-        #expect(h.window.firstResponder === second || second.currentEditor() != nil)
-        #expect(h.box.value == "| A | B |\n| --- | --- |\n| first edit | right |\n\noutside", "source=\(h.box.value.debugDescription) display=\(h.view.string.debugDescription)")
-        h.window.makeFirstResponder(second)
-        let secondEditor = try #require(second.currentEditor() as? NSTextView)
-        secondEditor.setSelectedRange(NSRange(location: 0, length: (secondEditor.string as NSString).length))
-        undoManager.beginUndoGrouping()
-        secondEditor.insertText("second edit", replacementRange: NSRange(location: 0, length: (secondEditor.string as NSString).length))
-        h.window.makeFirstResponder(h.view)
-        undoManager.endUndoGrouping()
-        #expect(second.currentEditor() == nil, "second field did not end editing; responder=\(String(describing: type(of: h.window.firstResponder))) editor=\(String(describing: second.currentEditor()))")
-        let afterSecondEdit = "| A | B |\n| --- | --- |\n| first edit | second edit |\n\noutside"
-        #expect(h.box.value == afterSecondEdit, "source=\(h.box.value.debugDescription) display=\(h.view.string.debugDescription) firstField=\(first.stringValue.debugDescription) secondField=\(second.stringValue.debugDescription) firstEditor=\(firstEditor.string.debugDescription) secondEditor=\(secondEditor.string.debugDescription) responder=\(String(describing: type(of: h.window.firstResponder)))")
-        undoManager.undo()
-        #expect(h.box.value == "| A | B |\n| --- | --- |\n| first edit | right |\n\noutside", "source=\(h.box.value.debugDescription) display=\(h.view.string.debugDescription)")
+        let undo = try #require(h.view.undoManager)
+        undo.groupsByEvent = false
+        let range = try #require(TulisCore.MarkdownAnalysis(source: source).tables.first?.range)
+        h.coordinator.beginBlockEditing(range)
+        undo.beginUndoGrouping()
+        h.view.insertText("first edit", replacementRange: h.range("left"))
+        undo.endUndoGrouping()
+        let first = h.box.value
+        #expect(first.contains("| first edit | right |"))
+        undo.beginUndoGrouping()
+        h.view.insertText("second edit", replacementRange: h.range("right"))
+        undo.endUndoGrouping()
+        #expect(h.box.value.contains("| first edit | second edit |"))
+        h.coordinator.finishBlockEditing()
+        undo.undo()
+        #expect(h.box.value == first)
+        undo.undo()
+        #expect(h.box.value == source)
     }
 
     @Test func documentURLSynchronizationRendersAnImageWithoutChangingSource() async throws {
