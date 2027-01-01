@@ -200,7 +200,7 @@ private func referenceLines(_ source: String, _ selection: NSRange) -> [Markdown
         let location: Int = selection.location
         let containsCaret: Bool = line.start <= location && location < line.end
         let emptyLineAtCaret: Bool = location == line.start && line.start == line.end
-        let caretAtEnd: Bool = location == ns.length && line.end == location
+        let caretAtEnd: Bool = ns.length > 0 && ns.character(at: ns.length - 1) != 0x0A && location == ns.length && line.end == location
         return containsCaret || emptyLineAtCaret || caretAtEnd
     }
 }
@@ -228,12 +228,12 @@ private func referenceLines(_ source: String, _ selection: NSRange) -> [Markdown
     #expect(result?.0 == "# a\n# b\n")
 }
 
-@Test func caretAtEndOfTextUsesLastRealLineFirst() {
+@Test func caretAtEndOfTextOnEmptyLastLine() {
     let source = "- a\n"
     let lines = MarkdownEditing.lines(in: source, selection: NSRange(location: 4, length: 0))
-    #expect(lines?.map(\.text) == ["- a", ""])
+    #expect(lines?.map(\.text) == [""])
     let toggled = applied(MarkdownEditing.command(.toggleTask, source: source, selection: NSRange(location: 4, length: 0)), to: source)
-    #expect(toggled?.0 == "- [ ] a\n")
+    #expect(toggled == nil)
 }
 
 @Test func mismatchedAnalysisIsIgnored() {

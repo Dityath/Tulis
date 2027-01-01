@@ -262,8 +262,14 @@ struct HardeningRelatedEditorTests {
     nonisolated static let crlfKeys: [HardeningKeyCase] = [
         HardeningKeyCase(name: "typing after Enter", source: "one\r\ntwo", caret: 3, keys: [.enter, .type("x")], expected: "one\r\nx\r\ntwo"),
         HardeningKeyCase(name: "Enter at the end", source: "one\r\ntwo", caret: 8, keys: [.enter], expected: "one\r\ntwo\r\n"),
-        HardeningKeyCase(name: "Enter in the last list item", source: "- a\r\n- b", caret: 8, keys: [.enter], expected: "- a\r\n- b\r\n- "),
     ]
+
+    @Test("H10c: Enter in the last item of a CRLF list continues the list with CRLF")
+    func enterInLastCRLFListItem() throws {
+        let h = try HardeningEditor("- a\r\n- b", caret: 8)
+        h.press([.enter])
+        #expect(h.source == "- a\r\n- b\r\n- ", "\(h.state)")
+    }
 
     @Test("H10c: Enter in a CRLF note keeps CRLF and puts the caret after the whole line break", arguments: crlfKeys)
     func enterInCRLFNote(_ sample: HardeningKeyCase) throws {
