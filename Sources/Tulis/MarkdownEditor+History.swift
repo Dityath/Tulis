@@ -75,7 +75,10 @@ extension MarkdownEditor.Coordinator {
     func commit(_ newSource: String, selection: NSRange, previousSelection: NSRange? = nil, openBlock: Bool = false, undoEntry: CommitUndo = .sourceDiff) {
         guard let change = SourceDiff.change(from: source, to: newSource), textView?.undoManager != nil else { return }
         let oldSource = source
-        let oldAnalysis = openBlock && editingBlockRange == nil ? currentAnalysis : nil
+        // A block that was opened with Edit stays open while the caret is elsewhere, and must not stop a new block from opening.
+        let editsElsewhere = automaticBlock == nil && !editingBlockContains(previousSelection ?? sourceSelection)
+        let oldAnalysis = openBlock && editsElsewhere ? currentAnalysis : nil
+        var registersUndo = true
         switch undoEntry {
         case .sourceDiff:
             typingStep = nil
@@ -86,11 +89,12 @@ extension MarkdownEditor.Coordinator {
             textView?.undoManager?.setActionName("Edit Markdown")
         case let .typingExtend(replacementLength):
             undoPayloadUTF16Units += replacementLength
+            registersUndo = false
         }
         if automaticBlock == nil { remapEditingBlock(from: oldSource, to: newSource) }
         source = newSource
         sourceRevision &+= 1
-        text.wrappedValue = newSource
+        publishSource(registersUndo: registersUndo)
         if automaticBlock != nil {
             if openBlock {
                 updateAutomaticBlock(selection: selection)
@@ -101,6 +105,17 @@ extension MarkdownEditor.Coordinator {
             openBlockBeingTyped(selection: selection, oldAnalysis: oldAnalysis, change: change)
         }
         refresh(preserving: selection)
+    }
+
+    /// Hands the source to the document. SwiftUI would register an Undo action of its own for this, which replaces the
+    /// whole text from outside the editor and so clears the history. The editor registers every step itself.
+    func publishSource(registersUndo: Bool) {
+        let undoManager = textView?.undoManager
+        undoManager?.disableUndoRegistration()
+        text.wrappedValue = source
+        undoManager?.enableUndoRegistration()
+        // The document learns about changes from Undo, so it has to be told about one that joins an earlier step.
+        if !registersUndo { (textView?.window?.windowController?.document as? NSDocument)?.updateChangeCount(.changeDone) }
     }
 
     /// Registers an undo step that applies `edit` and restores `selection`.
@@ -141,7 +156,7 @@ extension MarkdownEditor.Coordinator {
         }
         source = result.source
         sourceRevision &+= 1
-        text.wrappedValue = result.source
+        publishSource(registersUndo: true)
         if cell == nil, !openedByButton { openBlockAfterHistory(selection: selection) }
         refresh(preserving: selection)
         if let cell {

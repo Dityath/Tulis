@@ -40,7 +40,8 @@ extension MarkdownEditor.Coordinator {
                 (pending.data, pending.ext, $0)
             }
         }
-        if !edit.changed {
+        let registersUndo = !edit.changed
+        if registersUndo {
             // One undo step per session: it restores the original table fragment at the table's current range.
             let original = (source as NSString).substring(with: edit.originalRange)
             let sessionRange = SessionRange(edit.range)
@@ -55,7 +56,7 @@ extension MarkdownEditor.Coordinator {
         liveCellEdit = edit
         liveCellUndoRange?.range = edit.range
         sourceRevision &+= 1
-        text.wrappedValue = newSource
+        publishSource(registersUndo: registersUndo)
         // FileDocument may snapshot now. Defer projection/layout until the
         // cell editor ends so saves never rebuild the active native control.
     }
@@ -163,8 +164,7 @@ extension MarkdownEditor.Coordinator {
 
     /// Keeps a block open as source while the user types it. Folding it would move the caret out of the text being typed.
     func openBlockBeingTyped(selection: NSRange, oldAnalysis: MarkdownAnalysis, change: SourceChange) {
-        guard editingBlockRange == nil,
-              let block = editableBlock(around: selection, in: currentAnalysis, strictlyInside: false),
+        guard let block = editableBlock(around: selection, in: currentAnalysis, strictlyInside: false),
               !existed(block, before: change, in: oldAnalysis) else { return }
         showAutomaticBlock(block)
     }
