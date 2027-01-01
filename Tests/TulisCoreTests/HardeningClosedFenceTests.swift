@@ -146,9 +146,9 @@ extension HardeningClosedFenceTests {
         ClosedFenceReviewCase(name: "CRLF closing fence with trailing whitespace", source: "```\r\ncode\r\n```\t \r\n",
                               closedStates: [true], content: "code\r\n"),
         ClosedFenceReviewCase(name: "unclosed list fence before image", source: "- a\n  ```\n  x\n\n![alt](a.png)\n",
-                              closedStates: [false], display: "- a\n  ```\n  x\n\n![alt](a.png)\n"),
+                              closedStates: [false], display: "- a\n  ```\n  x\n\n\u{FFFC}\n"),
         ClosedFenceReviewCase(name: "unclosed list fence before table", source: "- a\n  ```\n  x\n\n| A | B |\n| --- | --- |\n| 1 | 2 |\n",
-                              closedStates: [false], display: "- a\n  ```\n  x\n\n| A | B |\n| --- | --- |\n| 1 | 2 |\n"),
+                              closedStates: [false], display: "- a\n  ```\n  x\n\n\u{FFFC}\n"),
         ClosedFenceReviewCase(name: "fence after task marker", source: "- [x] ```\n  code\n",
                               closedStates: [], display: "- [x] ```\n  code\n", caret: 0),
     ]
@@ -189,5 +189,40 @@ extension HardeningClosedFenceTests {
         let smallTime = max(milliseconds(small), 0.001)
         let largeTime = milliseconds(large)
         #expect(largeTime < smallTime * 10, "500 fences took \(smallTime)ms, 2,000 took \(largeTime)ms")
+    }
+
+    @Test("a code line that looks like the closing fence does not close a quoted block", arguments: [
+        "> ```\n> > ```\n\nAfter\n", "> ```\n> a\n>     ```\n\nAfter\n", "> ```\n> a\n>     \t```\n\nAfter\n",
+        "> ~~~\n> a\n> > ~~~\n\nAfter\n", "> ```\r\n> a\r\n>     ```\r\n\r\nAfter\r\n", "> > ```\n> > > ```\n\nAfter\n",
+        "> ```\n> > ```\n\n", "> ```\n> a\u{2028}```\n\nAfter\n", "> ```\n> > ```\n\n> ```\n> y\n",
+    ])
+    func fenceLikeCodeLineInQuote(source: String) {
+        let analysis = MarkdownAnalysis(source: source)
+        #expect(!analysis.codeBlocks.isEmpty)
+        #expect(analysis.codeBlocks.allSatisfy { !$0.isClosed })
+        let projection = MarkdownProjection(analysis: analysis, selection: NSRange(location: 0, length: 0), explicitBlockEditing: true)
+        #expect(!projection.string.contains("\u{FFFC}"))
+    }
+
+    @Test("indented code that contains a Unicode line separator is not an unclosed fence", arguments: ["\u{2028}", "\u{2029}", "\u{85}"])
+    func separatorInIndentedCode(separator: String) {
+        #expect(MarkdownAnalysis(source: "    ```\(separator)x\n").codeBlocks.map(\.isClosed) == [true])
+    }
+
+    @Test("a Unicode line separator in the info string is not part of the code")
+    func separatorInInfoString() throws {
+        let source = "```a\u{2028}b\ncode\n```\n"
+        let block = try #require(MarkdownAnalysis(source: source).codeBlocks.first)
+        #expect((source as NSString).substring(with: block.contentRange) == "code\n")
+    }
+
+    @Test("an unclosed fence in a list item ends before the next item", arguments: [
+        "- b\n  ```\n  y\n", "- [x] b\n  ```\n  y\n", "- ![img](a.png)\n", "- b",
+    ])
+    func unclosedFenceEndsBeforeNextItem(nextItem: String) throws {
+        let start = "- a\n  ```\n  x\n"
+        let block = try #require(MarkdownAnalysis(source: start + nextItem).codeBlocks.first)
+        #expect(!block.isClosed)
+        #expect(NSMaxRange(block.range) <= start.utf16.count)
     }
 }

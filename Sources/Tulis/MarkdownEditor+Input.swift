@@ -215,7 +215,8 @@ extension MarkdownEditor.Coordinator {
             return true
         }
         if command == #selector(NSResponder.deleteBackward(_:)) {
-            if let transaction = MarkdownEditing.deleteBackward(source: source, selection: selection) { apply(transaction, openBlock: true) }
+            // Brackets are not paired in code, so they are not deleted in pairs there either.
+            if !takesLiteralInput(at: selection), let transaction = MarkdownEditing.deleteBackward(source: source, selection: selection) { apply(transaction, openBlock: true) }
             else if selection.length > 0 { apply(TextEdit(range: selection, replacement: ""), selection: NSRange(location: selection.location, length: 0), openBlock: true) }
             else if selection.location > 0 {
                 let deletion = (source as NSString).rangeOfComposedCharacterSequences(for: NSRange(location: selection.location - 1, length: 1))

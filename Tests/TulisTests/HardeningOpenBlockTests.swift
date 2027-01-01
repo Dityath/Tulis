@@ -11,7 +11,7 @@ struct HardeningOpenBlockTests {
         let source = "- a\n  ```\n  x\n\n```\ny\n```\n"
         let h = try HardeningEditor(source, caret: 0)
         #expect(h.view.string == "- a\n  ```\n  x\n\n\u{FFFC}\n", "\(h.state)")
-        let attachment = try #require((h.view.string as NSString).range(of: "\u{FFFC}").location as Int?)
+        let attachment = try h.displayRange(of: "\u{FFFC}").location
         h.view.setSelectedRange(NSRange(location: attachment + 1, length: 0))
         h.command(#selector(NSResponder.deleteBackward(_:)))
         #expect(h.source == "- a\n  ```\n  x\n\n\n", "\(h.state)")
@@ -139,12 +139,28 @@ struct HardeningOpenBlockTests {
             #expect(h.source == fence, "\(h.state)")
         }
         #expect(h.coordinator.editingBlockRange == nil, "\(h.state)")
-        for _ in 0..<3 {
+        for _ in 0..<4 {
             h.command(#selector(NSResponder.moveRight(_:)))
             #expect(h.source == fence, "\(h.state)")
         }
         h.command(#selector(NSResponder.deleteBackward(_:)))
         #expect(h.source == "Intro\n\n``\n\nAfter", "\(h.state)")
+    }
+
+    @Test("H01: Backspace between two paired characters in code deletes only the one before the caret",
+          arguments: [("```\nfoo()\n", 8, "```\nfoo)\n"), ("Intro\n\n```\n\nAfter", 9, "Intro\n\n``\n\nAfter")])
+    func backspaceInCodeDeletesOneCharacter(source: String, caret: Int, expected: String) throws {
+        let h = try HardeningEditor(source, caret: caret)
+        h.command(#selector(NSResponder.deleteBackward(_:)))
+        #expect(h.source == expected, "\(h.state)")
+    }
+
+    @Test("H01: a list item after an unclosed fence still continues its list")
+    func listItemAfterUnclosedFence() throws {
+        let source = "- a\n  ```\n  x\n- b"
+        let h = try HardeningEditor(source, caret: (source as NSString).length)
+        h.command(#selector(NSResponder.insertNewline(_:)))
+        #expect(h.source == source + "\n- ", "\(h.state)")
     }
 
     @Test("H01: Undo and Redo of each step of a typed fence")

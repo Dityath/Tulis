@@ -249,6 +249,7 @@ extension MarkdownEditor.Coordinator {
     /// IME and Undo. It must survive temporarily invalid tables/fences/image syntax.
     func remapEditingBlock(from old: String, to new: String) {
         guard let range = editingBlockRange else { return }
-        editingBlockRange = remappedRange(range, from: old, to: new)
+        let mapped = remappedRange(range, from: old, to: new)
+        editingBlockRange = mapped.length > 0 ? mapped : nil
     }
 }
