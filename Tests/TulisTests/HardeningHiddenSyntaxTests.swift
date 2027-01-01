@@ -10,18 +10,14 @@ struct HardeningHiddenSyntaxTests {
     func forwardDeleteAboveHeadingKeepsMarker() throws {
         let h = try HardeningEditor("Intro\n\n## Heading", caret: 6)
         h.command(#selector(NSResponder.deleteForward(_:)))
-        withKnownIssue("H04") {
-            #expect(h.source == "Intro\n## Heading", "\(h.state)")
-        }
+        #expect(h.source == "Intro\n## Heading", "\(h.state)")
     }
 
     @Test("H04: forward delete on the blank line above bold text keeps the opening marker")
     func forwardDeleteAboveBoldKeepsMarker() throws {
         let h = try HardeningEditor("Intro\n\n**Bold** text", caret: 6)
         h.command(#selector(NSResponder.deleteForward(_:)))
-        withKnownIssue("H04") {
-            #expect(h.source == "Intro\n**Bold** text", "\(h.state)")
-        }
+        #expect(h.source == "Intro\n**Bold** text", "\(h.state)")
     }
 
     @Test("H04: forward delete on the blank line above plain text joins the lines")
@@ -36,9 +32,7 @@ struct HardeningHiddenSyntaxTests {
         let source = "**bold** text\n\nelsewhere"
         let h = try HardeningEditor(source, caret: (source as NSString).range(of: "elsewhere").location)
         try h.select(displayed: " text")
-        withKnownIssue("H04") {
-            #expect(h.coordinator.copySelection() == " text", "\(h.state)")
-        }
+        #expect(h.coordinator.copySelection() == " text", "\(h.state)")
     }
 
     @Test("H04: copying a whole bold word, selected from outside its paragraph, keeps both markers")
