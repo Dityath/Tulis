@@ -15,6 +15,20 @@ extension MarkdownEditor.Coordinator {
         guard var edit = liveCellEdit else { return }
         let newSource = (source as NSString).replacingCharacters(in: edit.range, with: replacement)
         guard newSource != source else { return }
+        let change = TextEdit(range: edit.range, replacement: replacement)
+        if let pending = pendingImageImport {
+            if let mapped = Self.range(pending.range, after: change) {
+                pendingImageImport = (pending.data, pending.ext, mapped, pending.date)
+            } else {
+                pendingImageImport = nil
+                pendingImageImportIsUnconfirmed = false
+            }
+        }
+        if let pending = pendingSaveImport {
+            pendingSaveImport = Self.range(pending.range, after: change).map {
+                (pending.data, pending.ext, $0)
+            }
+        }
         if !edit.changed {
             // One undo step per session: it restores the original table fragment at the table's current range.
             let original = (source as NSString).substring(with: edit.originalRange)
@@ -35,11 +49,22 @@ extension MarkdownEditor.Coordinator {
         // cell editor ends so saves never rebuild the active native control.
     }
 
-    func finishTableCellEditing() {
+    func finishTableCellEditing(keepingSelection: Bool = false) {
         guard let edit = liveCellEdit else { return }
+        var selection = NSRange(location: NSMaxRange(edit.range), length: 0)
+        if keepingSelection {
+            // The projection is from before the cell was typed into, and so are its source positions.
+            func moved(_ position: Int) -> Int {
+                if position <= edit.originalRange.location { return position }
+                return max(NSMaxRange(edit.range), position + edit.range.length - edit.originalRange.length)
+            }
+            let previous = sourceSelection
+            let start = moved(previous.location)
+            selection = NSRange(location: start, length: max(0, moved(NSMaxRange(previous)) - start))
+        }
         liveCellEdit = nil
         liveCellUndoRange = nil
-        refresh(preserving: NSRange(location: NSMaxRange(edit.range), length: 0))
+        refresh(preserving: selection)
     }
 
     func blockRange(_ range: NSRange, from revision: UInt64) -> NSRange? {

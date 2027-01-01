@@ -13,7 +13,9 @@ extension MarkdownEditor.Coordinator {
     }
 
     func beginMarkedText(replacementRange: NSRange) {
-        guard markedSourceRange == nil, let projection else { return }
+        guard markedSourceRange == nil else { return }
+        textView?.finishTableCellEditing(keepingSelection: replacementRange.location != NSNotFound)
+        guard let projection else { return }
         let displayRange = replacementRange.location == NSNotFound ? textView?.selectedRange() ?? NSRange(location: 0, length: 0) : replacementRange
         markedSourceRange = sourceRange(forDisplayRange: displayRange, projection: projection)
         isComposing = true
@@ -23,6 +25,8 @@ extension MarkdownEditor.Coordinator {
         guard let range = markedSourceRange else { return }
         markedSourceRange = nil
         isComposing = false
+        // The screen still shows the marked text, also when the commit leaves the source unchanged.
+        lastRenderKey = nil
         // AppKit unmarks before Undo/Redo runs; the composition is dropped, not committed into history.
         if let manager = textView?.undoManager, manager.isUndoing || manager.isRedoing { return }
         let edit = TextEdit(range: range, replacement: value)
@@ -68,9 +72,11 @@ extension MarkdownEditor.Coordinator {
     func textView(_ textView: NSTextView, shouldChangeTextIn affectedCharRange: NSRange, replacementString: String?) -> Bool {
         if isFindReplacementBatch { return true }
         if isCancellingMarkedText { return false }
-        guard !isApplyingProjection, !isComposing, let projection else { return isComposing }
+        guard !isApplyingProjection, !isComposing else { return isComposing }
+        guard let replacement = replacementString else { return false }
+        self.textView?.finishTableCellEditing(keepingSelection: true)
+        guard let projection else { return false }
         let sourceRange = sourceRange(forDisplayRange: affectedCharRange, projection: projection)
-        let replacement = replacementString ?? ""
         apply(TextEdit(range: sourceRange, replacement: replacement),
               selection: NSRange(location: sourceRange.location + replacement.utf16.count, length: 0))
         return false
@@ -79,13 +85,15 @@ extension MarkdownEditor.Coordinator {
     func textView(_ textView: NSTextView, shouldChangeTextInRanges affectedRanges: [NSValue], replacementStrings: [String]?) -> Bool {
         if isFindReplacementBatch { return true }
         if isCancellingMarkedText { return false }
-        guard !isApplyingProjection, !isComposing, let projection else { return isComposing }
+        guard !isApplyingProjection, !isComposing else { return isComposing }
+        guard let replacements = replacementStrings, replacements.count >= affectedRanges.count else { return false }
         guard !affectedRanges.isEmpty else { return false }
-        let replacements = replacementStrings ?? []
+        self.textView?.finishTableCellEditing(keepingSelection: true)
+        guard let projection else { return false }
         var pairs: [(range: NSRange, replacement: String)] = []
         for (index, value) in affectedRanges.enumerated() {
             let range = sourceRange(forDisplayRange: value.rangeValue, projection: projection)
-            pairs.append((range, index < replacements.count ? replacements[index] : (replacements.count == 1 ? replacements[0] : "")))
+            pairs.append((range, replacements[index]))
         }
         // One transaction: EditTransaction applies edits in reverse order and commit() registers one undo.
         pairs.sort { $0.range.location < $1.range.location }
@@ -115,32 +123,38 @@ extension MarkdownEditor.Coordinator {
 
     func replaceSource(_ range: NSRange, _ replacement: String, expectedRevision: UInt64) {
         // Renderer callbacks carry source ranges captured from this render.
-        guard expectedRevision == sourceRevision, let projection, projection.analysis.source == source,
-              range.location >= 0, range.length >= 0, NSMaxRange(range) <= (source as NSString).length else { return }
-        let postEditLength = (source as NSString).length - range.length + replacement.utf16.count
+        guard expectedRevision == sourceRevision || expectedRevision == liveCellEdit?.revision else { return }
+        textView?.publishActiveTableCell()
+        // A table rendered before the open cell was typed into would overwrite that typing.
+        let isStaleTable = expectedRevision != sourceRevision && range == liveCellEdit?.originalRange
+        guard !isStaleTable, let targetRange = blockRange(range, from: expectedRevision) else { return }
+        textView?.finishTableCellEditing()
+        guard let projection, projection.analysis.source == source,
+              targetRange.location >= 0, targetRange.length >= 0, NSMaxRange(targetRange) <= (source as NSString).length else { return }
+        let postEditLength = (source as NSString).length - targetRange.length + replacement.utf16.count
         let updatedSelection: NSRange
-        if let table = projection.analysis.tables.first(where: { $0.range == range }) {
+        if let table = projection.analysis.tables.first(where: { $0.range == targetRange }) {
             // Programmatic edits keep the caret just after the updated table.
             let newRange = NSRange(location: table.range.location, length: replacement.utf16.count)
             let caret = min(postEditLength, NSMaxRange(newRange))
             updatedSelection = NSRange(location: caret, length: 0)
-        } else if projection.analysis.listItems.contains(where: { $0.checkboxRange == range }) {
+        } else if projection.analysis.listItems.contains(where: { $0.checkboxRange == targetRange }) {
             // Keep the caret where it was, mapped through the edit; inside the marker means just after it.
-            let delta = (replacement as NSString).length - range.length
+            let delta = (replacement as NSString).length - targetRange.length
             let previous = sourceSelection
             let mapped: Int
-            if previous.location >= NSMaxRange(range) { mapped = previous.location + delta }
-            else if previous.location > range.location { mapped = NSMaxRange(range) + delta }
+            if previous.location >= NSMaxRange(targetRange) { mapped = previous.location + delta }
+            else if previous.location > targetRange.location { mapped = NSMaxRange(targetRange) + delta }
             else { mapped = previous.location }
             updatedSelection = NSRange(location: min(max(0, mapped), postEditLength), length: 0)
         } else {
-            updatedSelection = NSRange(location: range.location + replacement.utf16.count, length: 0)
+            updatedSelection = NSRange(location: targetRange.location + replacement.utf16.count, length: 0)
         }
-        apply(TextEdit(range: range, replacement: replacement), selection: updatedSelection)
+        apply(TextEdit(range: targetRange, replacement: replacement), selection: updatedSelection)
     }
 
     func handleInsert(_ value: String, replacementRange: NSRange) -> Bool {
-        textView?.finishTableCellEditing()
+        textView?.finishTableCellEditing(keepingSelection: replacementRange.location != NSNotFound)
         guard !isComposing, let projection else { return false }
         let selection = replacementRange.location == NSNotFound ? sourceSelection : sourceRange(forDisplayRange: replacementRange, projection: projection)
         if let range = editingBlockRange, selection.location >= range.location, NSMaxRange(selection) <= NSMaxRange(range) {
@@ -162,13 +176,16 @@ extension MarkdownEditor.Coordinator {
         let selection = sourceSelection
         if let range = editingBlockRange, selection.location >= range.location, NSMaxRange(selection) <= NSMaxRange(range),
            command == #selector(NSResponder.insertNewline(_:)) || command == #selector(NSResponder.insertTab(_:)) {
-            let value = command == #selector(NSResponder.insertNewline(_:)) ? (source.contains("\r\n") ? "\r\n" : "\n") : "\t"
+            let value = command == #selector(NSResponder.insertNewline(_:)) ? lineBreak(at: selection.location) : "\t"
             apply(TextEdit(range: selection, replacement: value), selection: NSRange(location: selection.location + value.utf16.count, length: 0))
             return true
         }
         if command == #selector(NSResponder.insertNewline(_:)) {
             if let transaction = MarkdownEditing.command(.newline, source: source, selection: selection, analysis: currentAnalysis) { apply(transaction) }
-            else { apply(TextEdit(range: selection, replacement: "\n"), selection: NSRange(location: selection.location + 1, length: 0)) }
+            else {
+                let value = lineBreak(at: selection.location)
+                apply(TextEdit(range: selection, replacement: value), selection: NSRange(location: selection.location + value.utf16.count, length: 0))
+            }
             return true
         }
         if selection.length == 0,
@@ -216,6 +233,39 @@ extension MarkdownEditor.Coordinator {
             return false
         }
         return false
+    }
+
+    private func lineBreak(at location: Int) -> String {
+        let ns = source as NSString
+        let length = ns.length
+        let point = min(max(0, location), length)
+        var lineStart = point
+        while lineStart > 0 {
+            let previous = ns.character(at: lineStart - 1)
+            if previous == 0x0A { break }
+            if previous == 0x0D {
+                if lineStart < length, ns.character(at: lineStart) == 0x0A { lineStart += 1 }
+                break
+            }
+            lineStart -= 1
+        }
+        if lineStart >= 2, ns.character(at: lineStart - 2) == 0x0D, ns.character(at: lineStart - 1) == 0x0A { return "\r\n" }
+        if lineStart >= 1 {
+            let previous = ns.character(at: lineStart - 1)
+            if previous == 0x0D { return "\r" }
+            if previous == 0x0A { return "\n" }
+        }
+        var index = lineStart
+        while index < length {
+            let character = ns.character(at: index)
+            if character == 0x0D {
+                if index + 1 < length, ns.character(at: index + 1) == 0x0A { return "\r\n" }
+                return "\r"
+            }
+            if character == 0x0A { return "\n" }
+            index += 1
+        }
+        return "\n"
     }
 
     /// Whole source range of a rendered image/table/rule directly before or after an empty caret.

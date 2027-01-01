@@ -5,9 +5,13 @@ import TulisCore
 extension MarkdownEditor.Coordinator {
     func importImage(_ data: Data, ext: String, at selection: NSRange) {
         guard !isMarkedTextActive else { return }
-        guard textView != nil else { return }
+        guard let view = textView else { return }
+        view.finishTableCellEditing(keepingSelection: true)
         guard let projection else { return }
-        let sourceRange = sourceRange(forDisplayRange: selection, projection: projection)
+        importImage(data, ext: ext, replacing: sourceRange(forDisplayRange: selection, projection: projection))
+    }
+
+    private func importImage(_ data: Data, ext: String, replacing sourceRange: NSRange) {
         guard let documentURL else {
             let alert = NSAlert(); alert.messageText = "Save this document before adding an image."; alert.addButton(withTitle: "Save…"); alert.addButton(withTitle: "Cancel")
             if presentAlert(alert) == .alertFirstButtonReturn {
@@ -69,15 +73,14 @@ extension MarkdownEditor.Coordinator {
     }
 
     func completePendingImageImport() {
-        guard let pending = pendingImageImport else { return }
+        guard pendingImageImport != nil else { return }
         guard documentURL != nil, !isMarkedTextActive else { return }
+        textView?.finishTableCellEditing()
+        guard let pending = pendingImageImport else { return }
         pendingImageImport = nil
         pendingImageImportIsUnconfirmed = false
         guard Date().timeIntervalSince(pending.date) < Self.pendingImportLifetime,
-              NSMaxRange(pending.range) <= (source as NSString).length,
-              let projection, let view = textView else { return }
-        // importImage maps display ranges; convert the saved source range back.
-        let display = projection.displayRange(forSourceRange: pending.range) ?? view.selectedRange()
-        importImage(pending.data, ext: pending.ext, at: display)
+              NSMaxRange(pending.range) <= (source as NSString).length, textView != nil else { return }
+        importImage(pending.data, ext: pending.ext, replacing: pending.range)
     }
 }
