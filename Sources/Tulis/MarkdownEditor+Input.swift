@@ -44,7 +44,7 @@ extension MarkdownEditor.Coordinator {
                 (pending.data, pending.ext, $0)
             }
         }
-        apply(EditTransaction(edits: [edit], selection: selection), preservingPendingImport: true)
+        apply(EditTransaction(edits: [edit], selection: selection), preservingPendingImport: true, openBlock: true)
         scheduleCompletePendingImageImport()
     }
 
@@ -78,7 +78,7 @@ extension MarkdownEditor.Coordinator {
         guard let projection else { return false }
         let sourceRange = sourceRange(forDisplayRange: affectedCharRange, projection: projection)
         apply(TextEdit(range: sourceRange, replacement: replacement),
-              selection: NSRange(location: sourceRange.location + replacement.utf16.count, length: 0))
+              selection: NSRange(location: sourceRange.location + replacement.utf16.count, length: 0), openBlock: true)
         return false
     }
 
@@ -102,7 +102,7 @@ extension MarkdownEditor.Coordinator {
         let last = pairs[pairs.count - 1]
         let caret = last.range.location + delta + last.replacement.utf16.count
         apply(EditTransaction(edits: pairs.map { TextEdit(range: $0.range, replacement: $0.replacement) },
-                              selection: NSRange(location: caret, length: 0)))
+                              selection: NSRange(location: caret, length: 0)), openBlock: true)
         return false
     }
 
@@ -110,6 +110,15 @@ extension MarkdownEditor.Coordinator {
         syncFindBarVisibility()
         guard !isApplyingProjection, !isComposing, !isFindReplacementBatch else { return }
         if pendingImageImportIsUnconfirmed { pendingImageImport = nil; pendingImageImportIsUnconfirmed = false }
+        if automaticBlock != nil, !editingBlockContains(sourceSelection) {
+            let selection = sourceSelection
+            editingBlockRange = nil
+            automaticBlock = nil
+            lastRenderKey = nil
+            refresh(preserving: selection)
+            updateCommandAvailability()
+            return
+        }
         refresh()
         updateCommandAvailability()
     }
@@ -157,15 +166,15 @@ extension MarkdownEditor.Coordinator {
         textView?.finishTableCellEditing(keepingSelection: replacementRange.location != NSNotFound)
         guard !isComposing, let projection else { return false }
         let selection = replacementRange.location == NSNotFound ? sourceSelection : sourceRange(forDisplayRange: replacementRange, projection: projection)
-        if let range = editingBlockRange, selection.location >= range.location, NSMaxRange(selection) <= NSMaxRange(range) {
-            apply(TextEdit(range: selection, replacement: value), selection: NSRange(location: selection.location + value.utf16.count, length: 0))
+        if takesLiteralInput(at: selection) {
+            apply(TextEdit(range: selection, replacement: value), selection: NSRange(location: selection.location + value.utf16.count, length: 0), openBlock: true)
             return true
         }
         if let transaction = MarkdownEditing.typedText(value, source: source, selection: selection) {
-            apply(transaction)
+            apply(transaction, openBlock: true)
             return true
         }
-        apply(TextEdit(range: selection, replacement: value), selection: NSRange(location: selection.location + value.utf16.count, length: 0))
+        apply(TextEdit(range: selection, replacement: value), selection: NSRange(location: selection.location + value.utf16.count, length: 0), openBlock: true)
         return true
     }
 
@@ -174,17 +183,17 @@ extension MarkdownEditor.Coordinator {
         // Let AppKit's text input client finish or cancel marked composition first.
         if isComposing || textView?.hasMarkedText() == true { return false }
         let selection = sourceSelection
-        if let range = editingBlockRange, selection.location >= range.location, NSMaxRange(selection) <= NSMaxRange(range),
+        if takesLiteralInput(at: selection),
            command == #selector(NSResponder.insertNewline(_:)) || command == #selector(NSResponder.insertTab(_:)) {
             let value = command == #selector(NSResponder.insertNewline(_:)) ? lineBreak(at: selection.location) : "\t"
-            apply(TextEdit(range: selection, replacement: value), selection: NSRange(location: selection.location + value.utf16.count, length: 0))
+            apply(TextEdit(range: selection, replacement: value), selection: NSRange(location: selection.location + value.utf16.count, length: 0), openBlock: true)
             return true
         }
         if command == #selector(NSResponder.insertNewline(_:)) {
-            if let transaction = MarkdownEditing.command(.newline, source: source, selection: selection, analysis: currentAnalysis) { apply(transaction) }
+            if let transaction = MarkdownEditing.command(.newline, source: source, selection: selection, analysis: currentAnalysis) { apply(transaction, openBlock: true) }
             else {
                 let value = lineBreak(at: selection.location)
-                apply(TextEdit(range: selection, replacement: value), selection: NSRange(location: selection.location + value.utf16.count, length: 0))
+                apply(TextEdit(range: selection, replacement: value), selection: NSRange(location: selection.location + value.utf16.count, length: 0), openBlock: true)
             }
             return true
         }
@@ -196,21 +205,21 @@ extension MarkdownEditor.Coordinator {
                 selection.location == (backward ? NSMaxRange(range) : range.location)
             }) {
                 apply(TextEdit(range: checkboxRange, replacement: ""),
-                      selection: NSRange(location: checkboxRange.location, length: 0))
+                      selection: NSRange(location: checkboxRange.location, length: 0), openBlock: true)
                 return true
             }
         }
         if (command == #selector(NSResponder.deleteBackward(_:)) || command == #selector(NSResponder.deleteForward(_:))),
            let range = adjacentAttachmentSource(backward: command == #selector(NSResponder.deleteBackward(_:))) {
-            apply(TextEdit(range: range, replacement: ""), selection: NSRange(location: range.location, length: 0))
+            apply(TextEdit(range: range, replacement: ""), selection: NSRange(location: range.location, length: 0), openBlock: true)
             return true
         }
         if command == #selector(NSResponder.deleteBackward(_:)) {
-            if let transaction = MarkdownEditing.deleteBackward(source: source, selection: selection) { apply(transaction) }
-            else if selection.length > 0 { apply(TextEdit(range: selection, replacement: ""), selection: NSRange(location: selection.location, length: 0)) }
+            if let transaction = MarkdownEditing.deleteBackward(source: source, selection: selection) { apply(transaction, openBlock: true) }
+            else if selection.length > 0 { apply(TextEdit(range: selection, replacement: ""), selection: NSRange(location: selection.location, length: 0), openBlock: true) }
             else if selection.location > 0 {
                 let deletion = (source as NSString).rangeOfComposedCharacterSequences(for: NSRange(location: selection.location - 1, length: 1))
-                apply(TextEdit(range: deletion, replacement: ""), selection: NSRange(location: deletion.location, length: 0))
+                apply(TextEdit(range: deletion, replacement: ""), selection: NSRange(location: deletion.location, length: 0), openBlock: true)
             }
             return true
         }
@@ -222,12 +231,12 @@ extension MarkdownEditor.Coordinator {
                     : NSIntersectionRange(selection, item.range).length > 0
             }
             if let transaction = MarkdownEditing.command(command == #selector(NSResponder.insertTab(_:)) ? .indent : .outdent, source: source, selection: selection, analysis: analysis) {
-                apply(transaction)
+                apply(transaction, openBlock: true)
                 return true
             }
             if inList { return true }
             if command == #selector(NSResponder.insertTab(_:)), selection.length == 0 {
-                apply(TextEdit(range: selection, replacement: "\t"), selection: NSRange(location: selection.location + 1, length: 0))
+                apply(TextEdit(range: selection, replacement: "\t"), selection: NSRange(location: selection.location + 1, length: 0), openBlock: true)
                 return true
             }
             return false
@@ -292,7 +301,7 @@ extension MarkdownEditor.Coordinator {
     func perform(_ command: MarkdownCommand) {
         textView?.finishTableCellEditing()
         guard let transaction = MarkdownEditing.command(command, source: source, selection: sourceSelection, analysis: currentAnalysis) else { return }
-        apply(transaction)
+        apply(transaction, openBlock: true)
     }
 
     func copySelection() -> String {

@@ -77,10 +77,81 @@ extension MarkdownEditor.Coordinator {
         return NSMaxRange(range) <= edit.originalRange.location ? range : nil
     }
 
+    /// The smallest code block, image or table that the end of `selection` is in.
+    private func editableBlock(around selection: NSRange, in analysis: MarkdownAnalysis, strictlyInside: Bool) -> EditableBlock? {
+        let source = analysis.source as NSString
+        func ownedEnd(_ code: MarkdownCodeBlock) -> Int {
+            var end = NSMaxRange(code.range)
+            guard !code.isClosed else { return end }
+            while end < source.length, [0x0A, 0x0D, 0x20, 0x09].contains(source.character(at: end)) { end += 1 }
+            return end
+        }
+        let caret = NSMaxRange(selection)
+        func fits(_ block: EditableBlock) -> Bool {
+            guard block.range.location <= selection.location, block.range.location < caret else { return false }
+            if strictlyInside { return block.range.location < selection.location && caret < NSMaxRange(block.range) }
+            return caret <= block.end
+        }
+        let blocks = analysis.codeBlocks.map { EditableBlock(kind: .code, range: $0.range, end: ownedEnd($0)) }
+            + analysis.images.map { EditableBlock(kind: .image, range: $0.range, end: NSMaxRange($0.range)) }
+            + analysis.tables.map { EditableBlock(kind: .table, range: $0.range, end: NSMaxRange($0.range)) }
+        return blocks.filter(fits).min { $0.range.length < $1.range.length }
+    }
+
+    /// Whether the same block with the same text existed before an edit outside of it.
+    private func existed(_ block: EditableBlock, before change: SourceChange, in oldAnalysis: MarkdownAnalysis) -> Bool {
+        let editStart = change.forward.range.location
+        let editEnd = editStart + change.forward.replacement.utf16.count
+        var oldRange = block.range
+        if block.range.location >= editEnd {
+            oldRange.location += change.forward.range.length - change.forward.replacement.utf16.count
+        } else if NSMaxRange(block.range) > editStart {
+            return false
+        }
+        switch block.kind {
+        case .code: return oldAnalysis.codeBlocks.contains { $0.range == oldRange }
+        case .image: return oldAnalysis.images.contains { $0.range == oldRange }
+        case .table: return oldAnalysis.tables.contains { $0.range == oldRange }
+        }
+    }
+
+    /// Keeps a block open as source while the user types it. Folding it would move the caret out of the text being typed.
+    func openBlockBeingTyped(selection: NSRange, oldAnalysis: MarkdownAnalysis, change: SourceChange) {
+        guard editingBlockRange == nil,
+              let block = editableBlock(around: selection, in: currentAnalysis, strictlyInside: false),
+              !existed(block, before: change, in: oldAnalysis) else { return }
+        showAutomaticBlock(block)
+    }
+
+    func updateAutomaticBlock(selection: NSRange) {
+        showAutomaticBlock(editableBlock(around: selection, in: currentAnalysis, strictlyInside: false))
+    }
+
+    /// A caret cannot stand inside a folded block, so Undo and Redo open the block that they return to.
+    func openBlockAfterHistory(selection: NSRange) {
+        showAutomaticBlock(editableBlock(around: selection, in: currentAnalysis, strictlyInside: true))
+    }
+
+    private func showAutomaticBlock(_ block: EditableBlock?) {
+        automaticBlock = block
+        editingBlockRange = block?.range
+    }
+
+    func editingBlockContains(_ selection: NSRange) -> Bool {
+        guard let range = editingBlockRange else { return false }
+        return selection.location >= range.location && NSMaxRange(selection) <= (automaticBlock?.end ?? NSMaxRange(range))
+    }
+
+    /// Code takes every key as it is. Images and tables that are being typed keep bracket pairing and list continuation.
+    func takesLiteralInput(at selection: NSRange) -> Bool {
+        editingBlockContains(selection) && (automaticBlock == nil || automaticBlock?.kind == .code)
+    }
+
     func beginBlockEditing(_ range: NSRange) {
         guard !isMarkedTextActive, range.location >= 0, NSMaxRange(range) <= source.utf16.count else { return }
         textView?.finishTableCellEditing()
         editingBlockRange = range
+        automaticBlock = nil
         lastRenderKey = nil
         refresh(preserving: NSRange(location: range.location, length: 0))
         textView?.window?.makeFirstResponder(textView)
@@ -93,6 +164,7 @@ extension MarkdownEditor.Coordinator {
         let selection = sourceSelection
         let outside = selection.location < range.location || selection.location > NSMaxRange(range)
         editingBlockRange = nil
+        automaticBlock = nil
         lastRenderKey = nil
         refresh(preserving: outside ? selection : NSRange(location: min(NSMaxRange(range), source.utf16.count), length: 0))
         textView?.window?.makeFirstResponder(textView)
