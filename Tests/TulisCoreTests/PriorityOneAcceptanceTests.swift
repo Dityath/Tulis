@@ -97,7 +97,7 @@ struct PriorityOneAcceptance {
         let secondEdit = reparsed.setCell(row: 0, column: 1, text: "three | four")
         #expect(secondEdit)
         let twice = reparsed.serialized()
-        #expect(twice == "| A | B |\n| --- | --- |\n| one \\| two | three \\| four |")
+        #expect(twice == "A | B\n--- | ---\n| one \\| two | three \\| four |")
         #expect(twice.components(separatedBy: "\\|").count == 3)
     }
 
