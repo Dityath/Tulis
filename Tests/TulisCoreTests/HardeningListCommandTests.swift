@@ -224,13 +224,14 @@ struct HardeningListCommandTests {
     static let selectionsThatAreNotOneLink: [HardeningCommandCase] = [
         HardeningCommandCase(name: "link then parenthesised text",
                  source: "[satu](https://a.test) catatan penting (draft)",
-                 expected: "[[satu](https://a.test) catatan penting (draft)](url)"),
+                 expected: "[satu](https://a.test) catatan penting (draft)"),
         HardeningCommandCase(name: "two links",
                  source: "[a](https://a.test) dan [b](https://b.test)",
-                 expected: "[[a](https://a.test) dan [b](https://b.test)](url)"),
+                 expected: "[a](https://a.test) dan [b](https://b.test)"),
     ]
 
-    @Test("H05d: The link command on a selection that is not one link wraps it and keeps every character",
+    // Markdown does not allow a link inside a link, so wrapping these would show the brackets as literal text.
+    @Test("H05d: The link command leaves a selection that contains a link and other text unchanged",
           arguments: selectionsThatAreNotOneLink)
     func linkCommandKeepsText(_ selection: HardeningCommandCase) throws {
         let result = try run(.link, selection.source, NSRange(location: 0, length: (selection.source as NSString).length))

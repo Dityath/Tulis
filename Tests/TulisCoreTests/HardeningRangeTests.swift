@@ -164,10 +164,10 @@ struct HardeningRangeTests {
 
     @Test("H10a: Bold text after lone CR line breaks is styled and its markers are hidden")
     func loneCarriageReturnLineBreaks() {
-        let source = "a\rb\r**bold** tail"
-        let shown = MarkdownProjection(analysis: MarkdownAnalysis(source: source), selection: NSRange(location: 0, length: 0)).string
+        // The caret has to be outside the paragraph, because the paragraph that holds the caret shows its markers.
+        let shown = display("a\rb\r**bold** tail\n\nend")
         withKnownIssue("H10a") {
-            #expect(shown == "a\rb\rbold tail")
+            #expect(shown == "a\rb\rbold tail\n\nend")
         }
     }
 

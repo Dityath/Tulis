@@ -6,16 +6,17 @@
 # while the check returns 1 and fails once the bug is gone, so the mark gets removed with the fix.
 # Written for the bash 3.2 that ships with macOS.
 set -u
+# An inherited CDPATH would change how paths resolve, here and in every case; H12 sets it on purpose where needed.
+unset CDPATH
 
 root=$(cd "$(dirname "$0")/../.." && pwd)
 tulis="$root/scripts/tulis"
+[[ -f "$tulis" ]] || { echo "error: $tulis not found" >&2; exit 1; }
 bundle_id="com.dityath.Tulis"
 
 tmp=$(mktemp -d "${TMPDIR:-/tmp}/tulis-script-tests.XXXXXX") || exit 1
 trap 'rm -rf "$tmp"' EXIT
 trap 'exit 130' INT TERM
-# An inherited CDPATH would change how every case resolves paths; H12 sets it on purpose where needed.
-unset CDPATH
 
 # `open` would launch the real app; this stand-in records its arguments NUL-separated so that
 # a path containing a newline still counts as one argument.
@@ -177,7 +178,7 @@ case_dangling_symlink_creates_nothing() {
   new_case || return 2
   ln -s missing-target.md "$case_dir/link.md" || return 2
   run_tulis -- link.md
-  [[ ! -e "$case_dir/missing-target.md" ]]
+  [[ $status -eq 1 && ! -e "$case_dir/missing-target.md" && -L "$case_dir/link.md" && ! -f "$OPEN_LOG" ]]
 }
 
 case_invalid_option_after_file_leaves_no_file() {
@@ -185,6 +186,37 @@ case_invalid_option_after_file_leaves_no_file() {
   run_tulis -- typo.md -x
   [[ $status -eq 2 ]] || return 2
   [[ ! -e "$case_dir/typo.md" ]]
+}
+
+case_existing_file_survives_invalid_option() {
+  new_case || return 2
+  printf 'keep me\n' > "$case_dir/notes.md" || return 2
+  run_tulis -- notes.md -x
+  [[ $status -eq 2 && "$(cat "$case_dir/notes.md")" == "keep me" ]]
+}
+
+case_later_directory_leaves_no_file() {
+  new_case || return 2
+  mkdir "$case_dir/folder" || return 2
+  run_tulis -- typo.md folder
+  [[ $status -eq 1 ]] || return 2
+  [[ ! -e "$case_dir/typo.md" ]]
+}
+
+# Silencing `cd` is not enough: it would still open the file of the same name under CDPATH.
+case_cdpath_does_not_redirect() {
+  new_case || return 2
+  mkdir -p "$case_dir/sub" "$case_dir/other/sub" || return 2
+  run_tulis CDPATH="$case_dir/other" -- sub/notes.md
+  opened_with -b "$bundle_id" "$case_dir/sub/notes.md"
+}
+
+# `cd -- -` means the previous directory, so `--` alone does not protect this name.
+case_folder_named_dash() {
+  new_case || return 2
+  mkdir -- "$case_dir/-" || return 2
+  run_tulis -- -- -/notes.md
+  opened_with -b "$bundle_id" "$case_dir/-/notes.md"
 }
 
 case_cdpath_gives_one_path() {
@@ -215,10 +247,15 @@ check "tulis: a directory is rejected" case_directory_rejected
 check "tulis: a missing parent directory is rejected" case_missing_parent_rejected
 check "tulis: a symlink to an existing file opens it without changing it" case_symlink_to_existing_file
 
-known_issue H12 "tulis: a dangling symlink does not create a file at its target" case_dangling_symlink_creates_nothing
+check "tulis: an existing file keeps its content when a later option is invalid" case_existing_file_survives_invalid_option
+
+known_issue H12 "tulis: a dangling symlink is rejected and left alone" case_dangling_symlink_creates_nothing
 known_issue H12 "tulis: an invalid option after a file name leaves no empty file behind" case_invalid_option_after_file_leaves_no_file
 known_issue H12 "tulis: CDPATH does not turn the path into two lines" case_cdpath_gives_one_path
 known_issue H12 "tulis: a folder named -L resolves to that folder" case_dash_folder_resolves_inside_it
+known_issue H12 "tulis: CDPATH does not redirect to another folder" case_cdpath_does_not_redirect
+known_issue H12 "tulis: a folder named - resolves to that folder" case_folder_named_dash
+known_issue H12 "tulis: a directory after a new file name leaves no empty file behind" case_later_directory_leaves_no_file
 
 printf '\n%d passed, %d known issues, %d failed\n' "$passed" "$known" "$failed"
 [[ $failed -eq 0 ]]
