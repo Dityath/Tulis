@@ -176,14 +176,11 @@ public struct MarkdownAnalysis: Sendable {
             guard let range = entry.range else { return nil }
             return MarkdownCodeBlock(range: range, contentRange: codeContentRange(range, source: ns), language: entry.language)
         }
-        var labelMatcher = LabelMatcher()
         let imgs = data.imageEntries.compactMap { entry -> MarkdownImage? in
             guard let range = entry.range, let destination = entry.destination,
                   range.location >= 0, NSMaxRange(range) >= range.location + 2, NSMaxRange(range) <= ns.length else { return nil }
             guard ns.character(at: range.location) == 0x21, ns.character(at: range.location + 1) == 0x5B else { return nil }
-            let block = ns.lineRange(for: entry.block ?? range)
-            guard let labelEnd = labelMatcher.labelEnd(ofBracketAt: range.location + 1, in: block, source: ns),
-                  labelEnd < NSMaxRange(range),
+            guard let labelEnd = labelEnd(in: ns, opening: range.location + 1, rangeEnd: NSMaxRange(range)),
                   hasValidLinkTail(in: ns, labelEnd: labelEnd, rangeEnd: NSMaxRange(range)) else { return nil }
             return MarkdownImage(range: range, destination: destination, alt: entry.alt)
         }
@@ -274,7 +271,7 @@ private struct AnalysisCollector: MarkupWalker {
         let language: String?
     }
     struct LocatedImage: Sendable {
-        let range: NSRange?; let block: NSRange?
+        let range: NSRange?
         let destination: String?
         let alt: String
     }
@@ -290,7 +287,6 @@ private struct AnalysisCollector: MarkupWalker {
     var thematicBreakRanges: [Located] = []
     var paragraphRanges: [Located] = []
     var imageDepth = 0
-    var inlineBlock: NSRange?
 
     init(locator: SourceLocator) { self.locator = locator }
     mutating func visitCodeBlock(_ node: Markdown.CodeBlock) {
@@ -300,8 +296,10 @@ private struct AnalysisCollector: MarkupWalker {
         imageDepth += 1
         defer { imageDepth -= 1 }
         // Each alt text walks everything nested in the image, so without a limit deep nesting takes quadratic time.
-        let alt = imageDepth <= 20 ? node.plainText : ""
-        imageEntries.append(LocatedImage(range: node.range.flatMap(locator.inlineRange), block: inlineBlock, destination: node.source, alt: alt))
+        if imageDepth <= 20 {
+            let alt = node.plainText
+            imageEntries.append(LocatedImage(range: node.range.flatMap(locator.inlineRange), destination: node.source, alt: alt))
+        }
         descendInto(node)
     }
     mutating func visitListItem(_ node: Markdown.ListItem) {
@@ -315,14 +313,7 @@ private struct AnalysisCollector: MarkupWalker {
     mutating func visitParagraph(_ node: Markdown.Paragraph) {
         let range = node.range.flatMap(locator.range)
         paragraphRanges.append(Located(range: range))
-        inlineBlock = range
         descendInto(node)
-        inlineBlock = nil
-    }
-    mutating func visitHeading(_ node: Markdown.Heading) {
-        inlineBlock = node.range.flatMap(locator.range)
-        descendInto(node)
-        inlineBlock = nil
     }
 }
 

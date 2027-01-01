@@ -584,6 +584,135 @@ struct HardeningPositionTests {
         #expect(positionDisplay(source) == "indented quote\nline 2\n\nend")
     }
 
+    // MARK: H06 — round 3 findings 1-6
+
+    static let linkLabelEndCases: [PositionDisplayCase] = [
+        PositionDisplayCase(
+            id: "R3 F1 link label ends after multi-line code in quote",
+            source: "> [`a\n> hello world`](https://x.test)\n\nend",
+            expected: "a\nhello world\n\nend"
+        ),
+        PositionDisplayCase(
+            id: "R3 F1 link label ends after multi-line code in nested quote",
+            source: "> > > [`a\n> > > hello world`](https://x.test)\n\nend",
+            expected: "a\nhello world\n\nend"
+        ),
+        PositionDisplayCase(
+            id: "R3 F1 link label ends after multi-line code in list",
+            source: "-   [`a\n    hello world`](https://x.test)\n\nend",
+            expected: "-   a\n    hello world\n\nend"
+        ),
+        PositionDisplayCase(
+            id: "R3 F1 link label ends after multi-line HTML comment",
+            source: "[a <!-- comment\nhello -->](https://x.test)\n\nend",
+            expected: "a <!-- comment\nhello -->\n\nend"
+        ),
+    ]
+
+    static let indentedAndFencedCodeCases: [PositionDisplayCase] = [
+        PositionDisplayCase(
+            id: "R3 F2 indented fence opening ending in backslash",
+            source: "    ```hello world\\\n    next\n\nend",
+            expected: "    ```hello world\\\n    next\n\nend"
+        ),
+        PositionDisplayCase(
+            id: "R3 F2 indented fence opening ending in backslash CRLF",
+            source: "    ```hello world\\\r\n    next\r\n\r\nend",
+            expected: "    ```hello world\\\r\n    next\r\n\r\nend"
+        ),
+        PositionDisplayCase(
+            id: "R3 F2 indented tilde fence opening ending in backslash",
+            source: "    ~~~hello world\\\n    next\n\nend",
+            expected: "    ~~~hello world\\\n    next\n\nend"
+        ),
+        PositionDisplayCase(
+            id: "R3 F2 indented fence opening in quote ending in backslash",
+            source: ">     ```hello world\\\n>     next\n\nend",
+            expected: "    ```hello world\\\n    next\n\nend"
+        ),
+        PositionDisplayCase(
+            id: "R3 F2 indented fence opening in list ending in backslash",
+            source: "- item\n\n      ```hello\\\n      world",
+            expected: "- item\n\n      ```hello\\\n      world"
+        ),
+        PositionDisplayCase(
+            id: "R3 F2 indented fence opening containing NUL",
+            source: "    ```hello\0world\n    next\n\nend",
+            expected: "    ```hello\0world\n    next\n\nend"
+        ),
+        PositionDisplayCase(
+            id: "R3 F2 indented fence opening and closing line ending in backslash",
+            source: "    ```hello\\\n    ```\n\nend",
+            expected: "    ```hello\\\n    ```\n\nend"
+        ),
+        PositionDisplayCase(
+            id: "R3 F2 fenced block first code line starts with backtick fence",
+            source: "```\n```swift\nlet x = 1\n```\n\nend",
+            expected: "\n```swift\nlet x = 1\n\n\nend"
+        ),
+        PositionDisplayCase(
+            id: "R3 F2 fenced block first code line starts with tilde fence",
+            source: "~~~\n~~~info\n~~~\n\nend",
+            expected: "\n~~~info\n\n\nend"
+        ),
+    ]
+
+    static let quotedListIndentCases: [PositionDisplayCase] = [
+        PositionDisplayCase(
+            id: "R3 F5 quoted list with literal greater-than",
+            source: "   > - > a\n>       > **bold** literal\n\nend",
+            expected: "- a\n      > bold literal\n\nend"
+        ),
+        PositionDisplayCase(
+            id: "R3 F5 quoted list with valid nested greater-than",
+            source: "> - > a\n   >    > **bold** valid\n\nend",
+            expected: "- a\nbold valid\n\nend"
+        ),
+    ]
+
+    static let indentedQuoteListCases: [PositionDisplayCase] = [
+        PositionDisplayCase(
+            id: "R3 F6 indented list item with quote on line 1",
+            source: "  - > a\n    > b\n\nend",
+            expected: "- a\nb\n\nend"
+        ),
+        PositionDisplayCase(
+            id: "R3 F6 nested indented list item with quote on line 1",
+            source: "- a\n   - > b\n     > c\n\nend",
+            expected: "- a\n  - b\nc\n\nend"
+        ),
+        PositionDisplayCase(
+            id: "R3 F6 quoted indented list item with quote on line 1",
+            source: ">   - > a\n>     > b\n\nend",
+            expected: "  - a\nb\n\nend"
+        ),
+        PositionDisplayCase(
+            id: "R3 F6 tab as optional space after quote",
+            source: ">\t > nested\n>\t > line 2\n\nend",
+            expected: "\tnested\n\tline 2\n\nend"
+        ),
+    ]
+
+    @Test("H06: Link labels end at their own closing bracket after multi-line inlines", arguments: linkLabelEndCases)
+    func linkLabelEndDisplay(_ sample: PositionDisplayCase) {
+        #expect(positionDisplay(sample.source) == sample.expected)
+    }
+
+    @Test("H06: Code blocks distinguish indented openings from fenced blocks with fence-like code", arguments: indentedAndFencedCodeCases)
+    func indentedAndFencedCodeDisplay(_ sample: PositionDisplayCase) {
+        #expect(positionDisplay(sample.source) == sample.expected)
+    }
+
+    @Test("H06: Quoted list items use indentation relative to their container", arguments: quotedListIndentCases)
+    func quotedListIndentDisplay(_ sample: PositionDisplayCase) {
+        #expect(positionDisplay(sample.source) == sample.expected)
+    }
+
+    @Test("H06: List prefixes skip whitespace before the marker and keep tabs after quotes visible", arguments: indentedQuoteListCases)
+    func indentedQuoteListDisplay(_ sample: PositionDisplayCase) {
+        #expect(positionDisplay(sample.source) == sample.expected)
+    }
+
     // MARK: H09 — finding 7
 
     @Test("H09: Quote markers past a list marker parse in less than five seconds")

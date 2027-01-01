@@ -76,7 +76,10 @@ private struct LineCalibrationCollector: MarkupWalker {
     mutating func visitListItem(_ listItem: ListItem) {
         if let range = listItem.range, let markerOffset = offset(of: range.lowerBound),
            let contentColumn = PrefixWalker(source: source).contentColumn(forListItemAt: markerOffset) {
-            containers.append(.listItem(contentColumn: contentColumn))
+            let lineRange = source.lineRange(for: NSRange(location: markerOffset, length: 0))
+            let prefix = PrefixWalker(source: source).walk(
+                lineStart: lineRange.location, lineEnd: NSMaxRange(lineRange), containers: containers)
+            containers.append(.listItem(indent: contentColumn - prefix.baseColumn))
             descendInto(listItem)
             containers.removeLast()
         } else {
@@ -197,6 +200,10 @@ func parseableText(_ source: String) -> String {
     return String(decoding: units, as: UTF16.self)
 }
 
+func isIndentedCode(language: String?, code: String, openingText: String) -> Bool {
+    language == nil && !openingText.isEmpty && code.hasPrefix(parseableText(openingText + "\n"))
+}
+
 private func parseableTextNeedsChange(_ source: String, maxQuoteDepth: Int) -> Bool {
     var inPrefix = true
     var quoteDepth = 0
@@ -299,6 +306,12 @@ private func needsLargeStack(_ source: String) -> Bool {
             if inLineIndent {
                 lineIndent += value == 0x09 ? 4 - (lineIndent % 4) : 1
             }
+            previousScalar = scalar
+            index = scalars.index(after: index)
+            continue
+        }
+        if inLineIndent, value == 0x3E {
+            lineIndent += 1
             previousScalar = scalar
             index = scalars.index(after: index)
             continue
@@ -410,21 +423,14 @@ struct SourceLocator {
                     let shift = firstColumn - k - entry.blockColumn
                     return entry.nodes.allSatisfy { matches($0, shift: shift, line: entry.line) }
                 }
-                var tried = Set<Int>()
                 var found: Int?
                 let candidate = entry.nodes[0].reportedColumn - entry.blockColumn
-                if candidate >= 0, candidate <= spaces {
-                    tried.insert(candidate)
-                    if valid(candidate) { found = candidate }
-                }
-                if found == nil, !tried.contains(0) {
-                    tried.insert(0)
-                    if valid(0) { found = 0 }
-                }
+                if candidate >= 0, candidate <= spaces, valid(candidate) { found = candidate }
+                if found == nil, candidate != 0, valid(0) { found = 0 }
                 if found == nil {
                     let upper = min(64, spaces)
-                    if upper >= 0 {
-                        for k in 0...upper where !tried.contains(k) {
+                    if upper >= 1 {
+                        for k in 1...upper where k != candidate {
                             if valid(k) {
                                 found = k
                                 break
@@ -469,28 +475,13 @@ struct SourceLocator {
     }
 }
 
-/// Finds the `]` that closes a link or image label. Brackets and code spans pair up only within one paragraph or
-/// heading, so a stray backtick must not affect the paragraphs after it.
-struct LabelMatcher {
-    private var block = NSRange(location: 0, length: 0)
-    private var matches: [Int: Int] = [:]
-
-    mutating func labelEnd(ofBracketAt opening: Int, in block: NSRange, source: NSString) -> Int? {
-        if block != self.block {
-            self.block = block
-            matches = markdownBracketMatches(in: source, block: block)
-        }
-        return matches[opening]
-    }
-}
-
-/// Maps each unescaped `[` outside code spans to its balanced closing `]`.
-private func markdownBracketMatches(in source: NSString, block: NSRange) -> [Int: Int] {
-    var matches: [Int: Int] = [:]
-    var stack: [Int] = []
-    let length = min(source.length, NSMaxRange(block))
-    var index = block.location
-    while index < length {
+/// Finds the first `]` at depth zero inside the node's own range, skipping escapes and closed code spans.
+func labelEnd(in source: NSString, opening: Int, rangeEnd: Int) -> Int? {
+    guard opening >= 0, opening + 1 <= rangeEnd, rangeEnd <= source.length,
+          source.character(at: opening) == 0x5B else { return nil }
+    var depth = 0
+    var index = opening + 1
+    while index < rangeEnd {
         let unit = source.character(at: index)
         if unit == 0x5C {
             index += 2
@@ -498,13 +489,13 @@ private func markdownBracketMatches(in source: NSString, block: NSRange) -> [Int
         }
         if unit == 0x60 {
             var run = 1
-            while index + run < length, source.character(at: index + run) == 0x60 { run += 1 }
+            while index + run < rangeEnd, source.character(at: index + run) == 0x60 { run += 1 }
             var scan = index + run
             var found = false
-            while scan < length {
+            while scan < rangeEnd {
                 if source.character(at: scan) == 0x60 {
                     var match = 1
-                    while scan + match < length, source.character(at: scan + match) == 0x60 { match += 1 }
+                    while scan + match < rangeEnd, source.character(at: scan + match) == 0x60 { match += 1 }
                     if match == run {
                         index = scan + match
                         found = true
@@ -520,13 +511,14 @@ private func markdownBracketMatches(in source: NSString, block: NSRange) -> [Int
             continue
         }
         if unit == 0x5B {
-            stack.append(index)
-        } else if unit == 0x5D, let opening = stack.popLast() {
-            matches[opening] = index
+            depth += 1
+        } else if unit == 0x5D {
+            if depth == 0 { return index }
+            depth -= 1
         }
         index += 1
     }
-    return matches
+    return nil
 }
 
 /// Checks that a link or image tail after the label's `]` is a complete destination, title or reference and ends at `rangeEnd`.
@@ -557,7 +549,6 @@ private func isLinkWhitespace(_ unit: unichar) -> Bool {
 }
 
 private func validInlineLinkTail(in source: NSString, from opening: Int, end: Int) -> Bool {
-    guard opening < end, source.character(at: opening) == 0x28 else { return false }
     var index = opening + 1
     func skipWhitespace() {
         while index < end, isLinkWhitespace(source.character(at: index)) { index += 1 }
@@ -611,51 +602,38 @@ private func validInlineLinkTail(in source: NSString, from opening: Int, end: In
     }
     guard index > beforeWhitespace, index < end else { return false }
     let quote = source.character(at: index)
+    let closing: unichar
     if quote == 0x22 || quote == 0x27 {
-        index += 1
-        var closed = false
-        while index < end {
-            let unit = source.character(at: index)
-            if unit == 0x5C {
-                index += 2
-                continue
-            }
-            if unit == quote {
-                index += 1
-                closed = true
-                break
-            }
-            index += 1
-        }
-        guard closed else { return false }
+        closing = quote
     } else if quote == 0x28 {
-        index += 1
-        var closed = false
-        while index < end {
-            let unit = source.character(at: index)
-            if unit == 0x5C {
-                index += 2
-                continue
-            }
-            if unit == 0x29 {
-                index += 1
-                closed = true
-                break
-            }
-            if unit == 0x28 { return false }
-            index += 1
-        }
-        guard closed else { return false }
+        closing = 0x29
     } else {
         return false
     }
+    index += 1
+    var closed = false
+    while index < end {
+        let unit = source.character(at: index)
+        if unit == 0x5C {
+            index += 2
+            continue
+        }
+        if unit == closing {
+            index += 1
+            closed = true
+            break
+        }
+        if quote == 0x28, unit == 0x28 { return false }
+        index += 1
+    }
+    guard closed else { return false }
     skipWhitespace()
     return index == end - 1 && source.character(at: index) == 0x29
 }
 
 enum PrefixContainer {
     case quote
-    case listItem(contentColumn: Int)
+    case listItem(indent: Int)
 }
 
 struct PrefixQuoteMarker {
@@ -667,6 +645,7 @@ struct LinePrefix {
     let quoteMarkers: [PrefixQuoteMarker]
     let first: Int
     let spaces: Int
+    let baseColumn: Int
 }
 
 struct PrefixWalker {
@@ -687,6 +666,33 @@ struct PrefixWalker {
         return column
     }
 
+    private func listMarkerEnd(at start: Int, limit: Int) -> Int? {
+        guard start < limit else { return nil }
+        let first = source.character(at: start)
+        let end: Int
+        if first == 0x2D || first == 0x2B || first == 0x2A {
+            end = start + 1
+        } else if first >= 0x30 && first <= 0x39 {
+            var cursor = start
+            var digits = 0
+            while cursor < limit, (0x30...0x39).contains(source.character(at: cursor)), digits < 9 {
+                cursor += 1
+                digits += 1
+            }
+            guard cursor < limit else { return nil }
+            let punct = source.character(at: cursor)
+            guard punct == 0x2E || punct == 0x29 else { return nil }
+            end = cursor + 1
+        } else {
+            return nil
+        }
+        if end < limit {
+            let after = source.character(at: end)
+            if after != 0x20 && after != 0x09 && after != 0x0A && after != 0x0D { return nil }
+        }
+        return end
+    }
+
     func contentColumn(forListItemAt markerStart: Int) -> Int? {
         let clamped = min(max(0, markerStart), source.length)
         let lineRange = source.lineRange(for: NSRange(location: clamped, length: 0))
@@ -701,32 +707,9 @@ struct PrefixWalker {
             let unit = source.character(at: start)
             if unit == 0x20 || unit == 0x09 { start += 1 } else { break }
         }
-        guard start < lineEnd else { return nil }
+        guard start < lineEnd, let after = listMarkerEnd(at: start, limit: lineEnd) else { return nil }
         let markerVisual = visualColumn(of: start, lineStart: lineStart, lineEnd: lineEnd)
-        let first = source.character(at: start)
-        var after = start
-        var markerWidth = 0
-        if first == 0x2D || first == 0x2B || first == 0x2A {
-            after += 1
-            markerWidth = 1
-        } else if first >= 0x30 && first <= 0x39 {
-            while after < lineEnd {
-                let unit = source.character(at: after)
-                if unit >= 0x30 && unit <= 0x39 {
-                    after += 1
-                    markerWidth += 1
-                } else {
-                    break
-                }
-            }
-            guard after < lineEnd else { return nil }
-            let punct = source.character(at: after)
-            guard punct == 0x2E || punct == 0x29 else { return nil }
-            after += 1
-            markerWidth += 1
-        } else {
-            return nil
-        }
+        let markerWidth = after - start
         let saveColumn = visualColumn(of: after, lineStart: lineStart, lineEnd: lineEnd)
         var cursor = after
         var visual = saveColumn
@@ -752,55 +735,26 @@ struct PrefixWalker {
         var markers: [PrefixQuoteMarker] = []
         containers: for container in containers {
             switch container {
-            case .listItem(let contentColumn):
-                baseColumn = contentColumn
-                if cursor < limit, visual < contentColumn {
-                    let unit = source.character(at: cursor)
-                    if unit == 0x20 || unit == 0x09 {
-                        while cursor < limit, visual < contentColumn {
+            case .listItem(let indent):
+                baseColumn += indent
+                if cursor < limit, visual < baseColumn {
+                    while cursor < limit, visual < baseColumn {
+                        let current = source.character(at: cursor)
+                        guard current == 0x20 || current == 0x09 else { break }
+                        visual = advance(visual, current)
+                        cursor += 1
+                    }
+                    if cursor < limit, visual < baseColumn,
+                       let markerEnd = listMarkerEnd(at: cursor, limit: limit) {
+                        while cursor < markerEnd, cursor < limit {
+                            visual = advance(visual, source.character(at: cursor))
+                            cursor += 1
+                        }
+                        while cursor < limit, visual < baseColumn {
                             let current = source.character(at: cursor)
                             guard current == 0x20 || current == 0x09 else { break }
                             visual = advance(visual, current)
                             cursor += 1
-                        }
-                    } else {
-                        var markerEnd = cursor
-                        let first = source.character(at: markerEnd)
-                        var isMarker = false
-                        if first == 0x2D || first == 0x2B || first == 0x2A {
-                            markerEnd += 1
-                            isMarker = true
-                        } else if first >= 0x30 && first <= 0x39 {
-                            var digits = 0
-                            while markerEnd < limit, (0x30...0x39).contains(source.character(at: markerEnd)), digits < 9 {
-                                markerEnd += 1
-                                digits += 1
-                            }
-                            if markerEnd < limit {
-                                let punct = source.character(at: markerEnd)
-                                if punct == 0x2E || punct == 0x29 {
-                                    markerEnd += 1
-                                    isMarker = true
-                                }
-                            }
-                        }
-                        if isMarker, markerEnd < limit {
-                            let after = source.character(at: markerEnd)
-                            if after != 0x20 && after != 0x09 && after != 0x0A && after != 0x0D {
-                                isMarker = false
-                            }
-                        }
-                        if isMarker {
-                            while cursor < markerEnd, cursor < limit {
-                                visual = advance(visual, source.character(at: cursor))
-                                cursor += 1
-                            }
-                            while cursor < limit, visual < contentColumn {
-                                let current = source.character(at: cursor)
-                                guard current == 0x20 || current == 0x09 else { break }
-                                visual = advance(visual, current)
-                                cursor += 1
-                            }
                         }
                     }
                 }
@@ -822,13 +776,28 @@ struct PrefixWalker {
                 markers.append(PrefixQuoteMarker(start: segmentStart, marker: scan))
                 cursor = scan + 1
                 visual = scanVisual + 1
-                if cursor < limit, source.character(at: cursor) == 0x20 {
-                    cursor += 1
-                    visual += 1
+                var optionalBase = visual
+                var optionalTab = false
+                if cursor < limit {
+                    let next = source.character(at: cursor)
+                    if next == 0x20 {
+                        cursor += 1
+                        visual += 1
+                        optionalBase = visual
+                    } else if next == 0x09 {
+                        // The tab supplies the optional space for column math but stays visible in the source.
+                        optionalBase = visual + 1
+                        optionalTab = true
+                    }
                 }
-                segmentStart = cursor
-                segmentVisual = visual
-                baseColumn = visual
+                if optionalTab {
+                    segmentStart = cursor + 1
+                    segmentVisual = optionalBase
+                } else {
+                    segmentStart = cursor
+                    segmentVisual = visual
+                }
+                baseColumn = optionalBase
             }
         }
         while cursor < limit {
@@ -837,29 +806,23 @@ struct PrefixWalker {
             visual = advance(visual, unit)
             cursor += 1
         }
-        return LinePrefix(quoteMarkers: markers, first: cursor, spaces: max(0, visual - segmentVisual))
+        return LinePrefix(quoteMarkers: markers, first: cursor, spaces: max(0, visual - segmentVisual), baseColumn: baseColumn)
     }
 }
 
 private struct SpanCollector: MarkupWalker {
     let locator: SourceLocator
     let source: NSString
-    var labelMatcher = LabelMatcher()
-    var inlineBlock: NSRange?
     var containers: [PrefixContainer] = []
     var spans: [MarkdownSpan] = []
-
-    init(locator: SourceLocator, source: NSString) {
-        self.locator = locator
-        self.source = source
-        self.containers = []
-        self.spans = []
-    }
 
     mutating func visitListItem(_ listItem: ListItem) {
         if let sourceRange = listItem.range, let range = locator.range(of: sourceRange),
            let contentColumn = PrefixWalker(source: source).contentColumn(forListItemAt: range.location) {
-            containers.append(.listItem(contentColumn: contentColumn))
+            let lineRange = source.lineRange(for: NSRange(location: range.location, length: 0))
+            let prefix = PrefixWalker(source: source).walk(
+                lineStart: lineRange.location, lineEnd: NSMaxRange(lineRange), containers: containers)
+            containers.append(.listItem(indent: contentColumn - prefix.baseColumn))
             descendInto(listItem)
             containers.removeLast()
         } else {
@@ -867,25 +830,14 @@ private struct SpanCollector: MarkupWalker {
         }
     }
 
-    mutating func visitParagraph(_ paragraph: Paragraph) {
-        inlineBlock = paragraph.range.flatMap(locator.range).map(source.lineRange)
-        descendInto(paragraph)
-        inlineBlock = nil
-    }
-
     mutating func visitHeading(_ heading: Heading) {
-        inlineBlock = heading.range.flatMap(locator.range).map(source.lineRange)
-        defer { inlineBlock = nil }
         if let sourceRange = heading.range, let range = locator.range(of: sourceRange) {
             spans.append(MarkdownSpan(kind: .heading(level: heading.level), range: range))
             let hashes = leadingRun(of: "#", at: range.location, max: heading.level)
             // Setext headings have no leading hashes.
             if hashes == heading.level {
-                let hasSpace = character(at: range.location + hashes) == " "
-                let markerRange = NSRange(location: range.location, length: hashes + (hasSpace ? 1 : 0))
-                if isValidHeadingMarker(markerRange) {
-                    appendMarker(markerRange.location, markerRange.length)
-                }
+                let hasSpace = rawCharacter(at: range.location + hashes) == 0x20
+                appendMarker(range.location, hashes + (hasSpace ? 1 : 0))
             }
         }
         descendInto(heading)
@@ -939,11 +891,11 @@ private struct SpanCollector: MarkupWalker {
         // An indented block's code starts with its opening line; a fenced block's does not.
         let openingTextRange = NSRange(location: range.location, length: NSMaxRange(openingLine) - range.location)
         let openingText = source.substring(with: openingTextRange)
-        if !openingText.isEmpty, codeBlock.code.hasPrefix(openingText) { return }
+        if isIndentedCode(language: codeBlock.language, code: codeBlock.code, openingText: openingText) { return }
         appendMarker(openingLine.location, openingLine.length)
 
         var lastIndex = NSMaxRange(range) - 1
-        if character(at: lastIndex) == "\n" { lastIndex -= 1 }
+        if rawCharacter(at: lastIndex) == 0x0A { lastIndex -= 1 }
         let closingLine = lineRangeWithoutNewline(at: max(range.location, lastIndex))
         let closingText = source.substring(with: closingLine).trimmingCharacters(in: .whitespaces)
         if closingLine.location != openingLine.location,
@@ -969,10 +921,7 @@ private struct SpanCollector: MarkupWalker {
                 }
             }
             if rawCharacter(at: range.location) == 0x5B {
-                // Table cells have no block of their own; a cell never spans lines.
-                let block = inlineBlock ?? source.lineRange(for: range)
-                if let labelEnd = labelMatcher.labelEnd(ofBracketAt: range.location, in: block, source: source),
-                   labelEnd < NSMaxRange(range),
+                if let labelEnd = labelEnd(in: source, opening: range.location, rangeEnd: NSMaxRange(range)),
                    hasValidLinkTail(in: source, labelEnd: labelEnd, rangeEnd: NSMaxRange(range))
                 {
                     spans.append(MarkdownSpan(kind: .link, range: range))
@@ -980,7 +929,8 @@ private struct SpanCollector: MarkupWalker {
                     var markerStart = labelEnd
                     if let lastChild = link.children.compactMap(\.range).last,
                        let textEnd = locator.inlineOffset(of: lastChild.upperBound),
-                       textEnd >= range.location, textEnd <= labelEnd {
+                       textEnd >= range.location, textEnd <= labelEnd,
+                       (textEnd..<labelEnd).allSatisfy({ isLinkWhitespace(source.character(at: $0)) }) {
                         markerStart = textEnd
                     }
                     appendMarker(markerStart, NSMaxRange(range) - markerStart)
@@ -1000,7 +950,7 @@ private struct SpanCollector: MarkupWalker {
         let end = NSMaxRange(range)
         var lineStart = source.lineRange(for: NSRange(location: range.location, length: 0)).location
         var firstLine = true
-        let firstMarkerValid = range.location >= lineStart && rawCharacter(at: range.location) == 0x3E
+        let firstMarkerValid = rawCharacter(at: range.location) == 0x3E
         if firstMarkerValid { spans.append(MarkdownSpan(kind: .blockQuote, range: range)) }
         let quoteCount = containers.reduce(0) { count, container in
             if case .quote = container { return count + 1 }
@@ -1061,19 +1011,6 @@ private struct SpanCollector: MarkupWalker {
         return index + 1 == end && rawCharacter(at: index) == 0x20
     }
 
-    private func isValidHeadingMarker(_ range: NSRange) -> Bool {
-        guard range.location >= 0, NSMaxRange(range) <= source.length, range.length > 0 else { return false }
-        var hashes = 0
-        var index = range.location
-        while index < NSMaxRange(range), rawCharacter(at: index) == 0x23 {
-            hashes += 1
-            index += 1
-        }
-        guard hashes >= 1, hashes <= 6 else { return false }
-        if index == NSMaxRange(range) { return true }
-        return index + 1 == NSMaxRange(range) && (rawCharacter(at: index) == 0x20 || rawCharacter(at: index) == 0x09)
-    }
-
     mutating func visitThematicBreak(_ thematicBreak: ThematicBreak) {
         if let sourceRange = thematicBreak.range, let range = locator.range(of: sourceRange) {
             spans.append(MarkdownSpan(kind: .syntaxMarker, range: range))
@@ -1098,7 +1035,7 @@ private struct SpanCollector: MarkupWalker {
         let closing = source.substring(with: NSRange(location: NSMaxRange(range) - width, length: width))
         guard opening == closing, let first = opening.first,
               first == "*" || first == "_" || first == "~",
-              opening.allSatisfy({ $0 == first }), closing.allSatisfy({ $0 == first }) else { return false }
+              opening.allSatisfy({ $0 == first }) else { return false }
         return true
     }
 
@@ -1145,21 +1082,19 @@ private struct SpanCollector: MarkupWalker {
         return openingWidth
     }
 
-    private func character(at index: Int) -> Character? {
-        guard index >= 0, index < source.length else { return nil }
-        return Character(source.substring(with: NSRange(location: index, length: 1)))
-    }
-
     private func leadingRun(of character: Character, at location: Int, max: Int) -> Int {
+        guard let ascii = character.asciiValue else { return 0 }
+        let unit = unichar(ascii)
         var count = 0
-        while count < max, self.character(at: location + count) == character { count += 1 }
+        while count < max, rawCharacter(at: location + count) == unit { count += 1 }
         return count
     }
 
     private func lineRangeWithoutNewline(at location: Int) -> NSRange {
         var line = source.lineRange(for: NSRange(location: location, length: 0))
-        while line.length > 0, let last = character(at: NSMaxRange(line) - 1), last.isNewline {
-            line.length -= 1
+        while line.length > 0 {
+            let last = rawCharacter(at: NSMaxRange(line) - 1)
+            if last == 0x0A || last == 0x0D { line.length -= 1 } else { break }
         }
         return line
     }
