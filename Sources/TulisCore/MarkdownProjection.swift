@@ -57,17 +57,38 @@ public struct MarkdownProjection: Sendable {
         self.renderedTableRanges = renderedTableRanges
         self.forcedRenderedTableRanges = forcedRenderedTableRanges
         let source = analysis.source as NSString
-        let unclosedCodeRanges: [NSRange] = analysis.codeBlocks.contains(where: { !$0.isClosed })
-            ? analysis.codeBlocks.filter { !$0.isClosed }.map { code in
-                let range = code.range
-                guard range.location >= 0, range.location < source.length, NSMaxRange(range) <= source.length else { return range }
-                let lineStart = source.lineRange(for: NSRange(location: range.location, length: 0)).location
-                return NSRange(location: lineStart, length: max(0, NSMaxRange(range) - lineStart))
+        var unclosedCodeRanges: [NSRange] = analysis.codeBlocks.compactMap { code in
+            guard !code.isClosed else { return nil }
+            let range = code.range
+            guard range.location >= 0, range.location < source.length, NSMaxRange(range) <= source.length else { return range }
+            let lineStart = source.lineRange(for: NSRange(location: range.location, length: 0)).location
+            return NSRange(location: lineStart, length: max(0, NSMaxRange(range) - lineStart))
+        }
+        unclosedCodeRanges.sort { $0.location < $1.location }
+        var mergedUnclosed: [NSRange] = []
+        for range in unclosedCodeRanges where range.length > 0 {
+            if let last = mergedUnclosed.last, range.location <= NSMaxRange(last) {
+                if NSMaxRange(range) > NSMaxRange(last) {
+                    mergedUnclosed[mergedUnclosed.count - 1] = NSRange(location: last.location, length: NSMaxRange(range) - last.location)
+                }
+            } else {
+                mergedUnclosed.append(range)
             }
-            : []
+        }
+        unclosedCodeRanges = mergedUnclosed
         func inUnclosedCode(_ range: NSRange) -> Bool {
-            guard !unclosedCodeRanges.isEmpty else { return false }
-            return unclosedCodeRanges.contains { NSIntersectionRange($0, range).length > 0 }
+            guard range.length > 0, !unclosedCodeRanges.isEmpty else { return false }
+            var low = 0
+            var high = unclosedCodeRanges.count
+            while low < high {
+                let mid = (low + high) / 2
+                if NSMaxRange(unclosedCodeRanges[mid]) <= range.location {
+                    low = mid + 1
+                } else {
+                    high = mid
+                }
+            }
+            return low < unclosedCodeRanges.count && unclosedCodeRanges[low].location < NSMaxRange(range)
         }
         let selectionLocation = min(max(0, selection.location), source.length)
         let validSelection = selection.location >= 0 && selection.length >= 0 && selection.location <= source.length

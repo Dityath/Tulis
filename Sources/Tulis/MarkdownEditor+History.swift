@@ -13,7 +13,13 @@ extension MarkdownEditor.Coordinator {
         }
         guard let result = transaction.apply(to: source) else { return }
         if result.source == source {
-            if automaticBlock != nil { updateAutomaticBlock(selection: result.selection) }
+            if automaticBlock != nil {
+                if openBlock {
+                    updateAutomaticBlock(selection: result.selection)
+                } else {
+                    keepAutomaticBlockIfSame(selection: result.selection, oldSource: source, newSource: source)
+                }
+            }
             refresh(preserving: result.selection)
             return
         }
@@ -26,15 +32,20 @@ extension MarkdownEditor.Coordinator {
 
     func commit(_ newSource: String, selection: NSRange, previousSelection: NSRange? = nil, openBlock: Bool = false) {
         guard let change = SourceDiff.change(from: source, to: newSource), textView?.undoManager != nil else { return }
+        let oldSource = source
         let oldAnalysis = openBlock && editingBlockRange == nil ? currentAnalysis : nil
         registerUndo(change.inverse, selection: previousSelection ?? sourceSelection)
         textView?.undoManager?.setActionName("Edit Markdown")
-        if automaticBlock == nil { remapEditingBlock(from: source, to: newSource) }
+        if automaticBlock == nil { remapEditingBlock(from: oldSource, to: newSource) }
         source = newSource
         sourceRevision &+= 1
         text.wrappedValue = newSource
         if automaticBlock != nil {
-            updateAutomaticBlock(selection: selection)
+            if openBlock {
+                updateAutomaticBlock(selection: selection)
+            } else {
+                keepAutomaticBlockIfSame(selection: selection, oldSource: oldSource, newSource: newSource)
+            }
         } else if let oldAnalysis {
             openBlockBeingTyped(selection: selection, oldAnalysis: oldAnalysis, change: change)
         }
