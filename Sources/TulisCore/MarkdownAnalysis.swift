@@ -55,10 +55,23 @@ public struct MarkdownImage: Equatable, Sendable {
 }
 public struct MarkdownTableInfo: Equatable, Sendable { public let range: NSRange }
 
+struct MarkdownSelectionConstruct: Equatable, Sendable {
+    let opening: NSRange
+    let closing: NSRange?
+    let content: NSRange
+}
+
+struct MarkdownSelectionConstructList: Sendable {
+    let constructs: [MarkdownSelectionConstruct]
+    let byOpeningStart: [Int]
+    let byClosingEnd: [Int]
+}
+
 /// Parsed metadata over canonical Markdown. Every range uses UTF-16 offsets.
 public struct MarkdownAnalysis: Sendable {
     public let source: String
     public let spans: [MarkdownSpan]
+    let selectionConstructs: MarkdownSelectionConstructList
     public let blocks: [MarkdownBlock]
     /// Ids of `blocks` whose activation can reveal hidden syntax in a projection.
     public let revealingBlockIDs: Set<Int>
@@ -87,6 +100,7 @@ public struct MarkdownAnalysis: Sendable {
         }
         let parsed = data.spans
         spans = parsed
+        selectionConstructs = makeSelectionConstructList(spans: parsed, source: ns)
         var foundBlocks: [MarkdownBlock] = []
         for span in parsed where span.kind != .syntaxMarker {
             let kind: MarkdownBlock.Kind
@@ -202,6 +216,86 @@ public struct MarkdownAnalysis: Sendable {
         blocks = foundBlocks
         revealingBlockIDs = blocksRevealingSyntax(foundBlocks, spans: parsed)
     }
+}
+
+private func makeSelectionConstructList(spans: [MarkdownSpan], source: NSString) -> MarkdownSelectionConstructList {
+    func isMarker(_ index: Int) -> Bool {
+        index < spans.count && spans[index].kind == .syntaxMarker
+    }
+    func lineContent(after marker: NSRange) -> NSRange {
+        let location = min(max(0, marker.location), max(0, source.length - 1))
+        let line = source.lineRange(for: NSRange(location: location, length: 0))
+        var end = NSMaxRange(line)
+        let lineStart = line.location
+        while end > lineStart {
+            let unit = source.character(at: end - 1)
+            if unit == 0x0A || unit == 0x0D { end -= 1 } else { break }
+        }
+        let start = min(max(NSMaxRange(marker), lineStart), max(lineStart, end))
+        return NSRange(location: start, length: max(0, end - start))
+    }
+    func appendLineConstruct(_ marker: NSRange, to constructs: inout [MarkdownSelectionConstruct]) {
+        constructs.append(
+            MarkdownSelectionConstruct(
+                opening: marker, closing: nil, content: lineContent(after: marker)))
+    }
+    var constructs: [MarkdownSelectionConstruct] = []
+    var i = 0
+    while i < spans.count {
+        let span = spans[i]
+        switch span.kind {
+        case .strong, .emphasis, .strikethrough, .inlineCode, .link:
+            if isMarker(i + 1), isMarker(i + 2) {
+                let opening = spans[i + 1].range
+                let closing = spans[i + 2].range
+                if opening.length > 0, closing.length > 0,
+                   opening.location >= 0, NSMaxRange(closing) <= source.length,
+                   NSMaxRange(opening) <= closing.location {
+                    constructs.append(
+                        MarkdownSelectionConstruct(
+                            opening: opening, closing: closing,
+                            content: NSRange(
+                                location: NSMaxRange(opening),
+                                length: closing.location - NSMaxRange(opening))))
+                }
+                i += 3
+                continue
+            }
+        case .heading:
+            if isMarker(i + 1), spans[i + 1].range.location == span.range.location {
+                appendLineConstruct(spans[i + 1].range, to: &constructs)
+                i += 2
+                continue
+            }
+        case .blockQuote:
+            var next = i + 1
+            while isMarker(next),
+                  spans[next].range.location >= 0,
+                  NSMaxRange(spans[next].range) <= source.length,
+                  source.substring(with: spans[next].range).contains(">")
+            {
+                appendLineConstruct(spans[next].range, to: &constructs)
+                next += 1
+            }
+            i = next
+            continue
+        default:
+            break
+        }
+        i += 1
+    }
+    let byOpeningStart = constructs.indices.sorted { lhs, rhs in
+        let l = constructs[lhs].opening.location, r = constructs[rhs].opening.location
+        if l != r { return l < r }
+        return lhs < rhs
+    }
+    let byClosingEnd = constructs.indices.filter { constructs[$0].closing != nil }.sorted { lhs, rhs in
+        let l = NSMaxRange(constructs[lhs].closing!), r = NSMaxRange(constructs[rhs].closing!)
+        if l != r { return l < r }
+        return lhs < rhs
+    }
+    return MarkdownSelectionConstructList(
+        constructs: constructs, byOpeningStart: byOpeningStart, byClosingEnd: byClosingEnd)
 }
 
 private func blocksRevealingSyntax(_ blocks: [MarkdownBlock], spans: [MarkdownSpan]) -> Set<Int> {

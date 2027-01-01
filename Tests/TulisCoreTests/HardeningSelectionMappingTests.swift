@@ -33,6 +33,13 @@ struct OffsetSelectionCase: Sendable, CustomTestStringConvertible {
     var testDescription: String { "\(id) \(source.debugDescription)" }
 }
 
+struct DisplayMappingCase: Sendable, CustomTestStringConvertible {
+    let id: String
+    let source: String
+    let expected: String
+    var testDescription: String { "\(id) \(source.debugDescription)" }
+}
+
 @Suite("Hardening H04: selection mapping beside hidden syntax")
 struct HardeningSelectionMappingTests {
     static let examples: [SelectionMappingCase] = [
@@ -191,7 +198,133 @@ struct HardeningSelectionMappingTests {
         "a\r\n\r\n**bold** tail\r\n",
         "- [ ] task\n- **bold**",
         "before ![cat](cat.png) after",
+        "**a***",
+        "***a** b*",
+        "**a***b*",
+        "*a***b**",
+        "*a **b***",
+        "***a* b**",
+        "~~**b**~~",
+        "_**a**_",
+        "**日本***x*",
+        "**日本語***한국어*",
+        "***x***",
+        "- ***x***",
+        "> ***x***",
+        "## ***x***",
     ]
+
+    static let correctedSelectionCases: [SelectionMappingCase] = [
+        SelectionMappingCase(id: "finding1 adjacent strong emphasis b", source: "**a***b*", displayed: "b", expected: "*b*"),
+        SelectionMappingCase(id: "finding1 adjacent strong emphasis a", source: "**a***b*", displayed: "a", expected: "**a**"),
+        SelectionMappingCase(id: "finding1 adjacent emphasis strong b", source: "*a***b**", displayed: "b", expected: "**b**"),
+        SelectionMappingCase(id: "finding1 adjacent emphasis strong a", source: "*a***b**", displayed: "a", expected: "*a*"),
+        SelectionMappingCase(id: "finding1 CJK adjacent delimiters b", source: "**日本語***한국어*", displayed: "한국어", expected: "*한국어*"),
+        SelectionMappingCase(id: "finding1 CJK adjacent delimiters a", source: "**日本語***한국어*", displayed: "日本語", expected: "**日本語**"),
+        SelectionMappingCase(id: "finding2 trailing literal star", source: "**a***", displayed: "*", expected: "*"),
+        SelectionMappingCase(id: "finding2 trailing literal star keeps closing marker", source: "**a***", displayed: "a", expected: "**a**"),
+        SelectionMappingCase(id: "finding2 triple strong in emphasis a", source: "***a** b*", displayed: "a", expected: "**a**"),
+        SelectionMappingCase(id: "finding2 triple strong in emphasis a space", source: "***a** b*", displayed: "a ", expected: "**a** "),
+        SelectionMappingCase(id: "finding2 emphasis containing strong b", source: "*a **b***", displayed: "b", expected: "**b**"),
+        SelectionMappingCase(id: "finding2 emphasis containing strong space b", source: "*a **b***", displayed: " b", expected: " **b**"),
+        SelectionMappingCase(id: "finding2 quote with triple delimiters", source: "> ***a***", displayed: "a", expected: "> ***a***"),
+        SelectionMappingCase(id: "strong in emphasis a", source: "***a* b**", displayed: "a", expected: "*a*"),
+        SelectionMappingCase(id: "strike containing strong b", source: "~~**b**~~", displayed: "b", expected: "~~**b**~~"),
+        SelectionMappingCase(id: "emphasis containing strong a", source: "_**a**_", displayed: "a", expected: "_**a**_"),
+        SelectionMappingCase(id: "CJK strong then emphasis text", source: "**日本***x*", displayed: "日本", expected: "**日本**"),
+        SelectionMappingCase(id: "CJK strong then emphasis x", source: "**日本***x*", displayed: "x", expected: "*x*"),
+        SelectionMappingCase(id: "triple delimiters in list item", source: "- ***x***", displayed: "x", expected: "***x***"),
+        SelectionMappingCase(id: "triple delimiters in quote", source: "> ***x***", displayed: "x", expected: "> ***x***"),
+        SelectionMappingCase(id: "triple delimiters in heading", source: "## ***x***", displayed: "x", expected: "## ***x***"),
+    ]
+
+    static let displayedCases: [DisplayMappingCase] = [
+        DisplayMappingCase(id: "table triple", source: "***x*** y", expected: "x y"),
+        DisplayMappingCase(id: "table strong with emphasis", source: "**a *b***", expected: "a b"),
+        DisplayMappingCase(id: "table overlapping triple opening", source: "***a** b*", expected: "a b"),
+        DisplayMappingCase(id: "table literal trailing star", source: "**a***", expected: "a*"),
+        DisplayMappingCase(id: "table emphasis containing strong", source: "*a **b***", expected: "a b"),
+        DisplayMappingCase(id: "table adjacent emphasis strong", source: "*a***b**", expected: "ab"),
+        DisplayMappingCase(id: "table strong containing emphasis", source: "***a* b**", expected: "a b"),
+        DisplayMappingCase(id: "table strike containing strong", source: "~~**b**~~", expected: "b"),
+        DisplayMappingCase(id: "table underscore emphasis strong", source: "_**a**_", expected: "a"),
+        DisplayMappingCase(id: "table CJK strong emphasis", source: "**日本***x*", expected: "日本x"),
+        DisplayMappingCase(id: "table adjacent strong emphasis", source: "**a***b*", expected: "ab"),
+        DisplayMappingCase(id: "table CJK adjacent strong emphasis", source: "**日本語***한국어*", expected: "日本語한국어"),
+        DisplayMappingCase(id: "triple in list item", source: "- ***x***", expected: "- x"),
+        DisplayMappingCase(id: "triple in quote", source: "> ***x***", expected: "x"),
+        DisplayMappingCase(id: "triple in heading", source: "## ***x***", expected: "x"),
+    ]
+
+    static let markerSources = [
+        "***x*** y",
+        "**a *b***",
+        "***a** b*",
+        "**a***b*",
+        "**a***",
+        "****a****",
+        "*a **b***",
+        "*a***b**",
+        "***a* b**",
+        "~~**b**~~",
+        "_**a**_",
+        "**日本***x*",
+        "**日本語***한국어*",
+        "- ***x***",
+        "> ***x***",
+        "## ***x***",
+    ]
+
+    @Test("H04: corrected markers for touching delimiter runs never overlap")
+    func correctedMarkersDoNotOverlap() {
+        for source in Self.markerSources {
+            let markers = MarkdownAnalysis(source: source).spans
+                .filter { $0.kind == .syntaxMarker }
+                .map(\.range)
+                .sorted { $0.location < $1.location }
+            for index in 1..<markers.count {
+                #expect(markers[index].location >= NSMaxRange(markers[index - 1]),
+                        "overlap \(markers[index - 1]) and \(markers[index]) in \(source.debugDescription)")
+            }
+        }
+    }
+
+    @Test("H04: touching delimiter spans display only their content", arguments: displayedCases)
+    func correctedMarkerDisplay(_ sample: DisplayMappingCase) throws {
+        let projection = mappedProjection(sample.source)
+        #expect(projection.string == sample.expected + outside, "\(sample.source.debugDescription)")
+    }
+
+    @Test("H04: corrected marker selections include only whole constructs", arguments: correctedSelectionCases)
+    func correctedSelectionMapping(_ sample: SelectionMappingCase) throws {
+        let source = sample.source + outside
+        let projection = mappedProjection(sample.source)
+        let displayed = (projection.string as NSString).range(of: sample.displayed)
+        try #require(displayed.location != NSNotFound, "\(sample.displayed.debugDescription) is not displayed in \(projection.string.debugDescription)")
+        let mapped = try #require(projection.sourceRange(forSelection: displayed))
+        #expect(sourceText(source, mapped) == sample.expected, "displayed range \(displayed) in \(projection.string.debugDescription)")
+    }
+
+    @Test("H04: selection mapping on a large document stays fast")
+    func selectionMappingCost() throws {
+        let paragraphs = (0..<3000).map { "item \($0) **bold \($0)** *italic \($0)* `code \($0)`" }
+        let source = paragraphs.joined(separator: "\n\n") + "\n\nelsewhere"
+        let analysis = MarkdownAnalysis(source: source)
+        let projection = MarkdownProjection(
+            analysis: analysis,
+            selection: NSRange(location: (source as NSString).length, length: 0)
+        )
+        let displayLength = (projection.string as NSString).length
+        let selection = NSRange(location: displayLength / 2, length: 12)
+        let start = Date()
+        var mappedLength = 0
+        for _ in 0..<1000 {
+            mappedLength += projection.sourceRange(forSelection: selection)?.length ?? 0
+        }
+        let elapsed = Date().timeIntervalSince(start)
+        #expect(mappedLength > 0)
+        #expect(elapsed < 1, "1000 short selections took \(elapsed)s")
+    }
 
     @Test("H04: every display selection is valid, uncut and monotone", arguments: propertySources)
     func selectionMappingProperties(source: String) throws {
@@ -235,5 +368,25 @@ struct HardeningSelectionMappingTests {
                 }
             }
         }
+    }
+
+    @Test("H04: bold text with code or HTML over two lines hides its markers", arguments: [
+        ("> **`a\n> hello world`** tail", "a\nhello world tail"),
+        ("> **a `b\n> hello`** tail", "a b\nhello tail"),
+        ("- **`a\n  hello`** tail", "- a\n  hello tail"),
+        ("> **a <b\n> title=\"x\">** tail", "a <b\ntitle=\"x\"> tail"),
+    ])
+    func boldOverTwoLines(source: String, shown: String) {
+        let text = source + "\n\nend"
+        let projection = MarkdownProjection(analysis: MarkdownAnalysis(source: text), selection: NSRange(location: text.utf16.count, length: 0))
+        #expect(projection.string == shown + "\n\nend")
+    }
+
+    @Test("H04: a title between rows of asterisks is parsed quickly")
+    func asteriskBanner() {
+        let stars = String(repeating: "*", count: 60)
+        let start = ContinuousClock.now
+        _ = MarkdownAnalysis(source: "\(stars)Title\(stars)\n")
+        #expect(ContinuousClock.now - start < .seconds(1))
     }
 }
