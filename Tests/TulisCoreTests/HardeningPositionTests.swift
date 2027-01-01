@@ -1,5 +1,6 @@
 import Foundation
 import Testing
+import Markdown
 @testable import TulisCore
 
 private func positionDisplay(_ source: String) -> String {
@@ -32,6 +33,30 @@ struct PositionMarkerCase: Sendable, CustomTestStringConvertible {
     let source: String
     let markers: [String]
     var testDescription: String { "\(id) \(source.debugDescription)" }
+}
+
+struct PositionLinkCase: Sendable, CustomTestStringConvertible {
+    let id: String
+    let source: String
+    let links: [String]
+    let hasSyntaxMarkers: Bool
+    var testDescription: String { "\(id) \(source.debugDescription)" }
+}
+
+struct PositionTailCase: Sendable, CustomTestStringConvertible {
+    let id: String
+    let source: String
+    let link: String
+    let tail: String
+    var testDescription: String { "\(id) \(source.debugDescription)" }
+}
+
+private struct StrongNodeCounter: MarkupWalker {
+    var count = 0
+    mutating func visitStrong(_ strong: Strong) {
+        count += 1
+        descendInto(strong)
+    }
 }
 
 private func markerTexts(_ source: String) -> [String] {
@@ -279,6 +304,286 @@ struct HardeningPositionTests {
         #expect(markerTexts(sample.source).sorted() == sample.markers.sorted())
     }
 
+    // MARK: H06 — round 2 findings 4 and 5
+
+    static let listFenceCases: [PositionDisplayCase] = [
+        PositionDisplayCase(
+            id: "F4 fence in two-digit ordered list",
+            source: "10. item\n\n    ```swift\n    let x = 1\n    ```\n\n11. next\n\nend",
+            expected: "10. item\n\n\n    let x = 1\n\n\n11. next\n\nend"
+        ),
+        PositionDisplayCase(
+            id: "F4 fence in nested list",
+            source: "- a\n  - b\n\n    ```\n    code\n    ```\n\nend",
+            expected: "- a\n  - b\n\n\n    code\n\n\nend"
+        ),
+        PositionDisplayCase(
+            id: "F4 fence in extra-space list",
+            source: "-   item\n\n    ```\n    code\n    ```\n\nend",
+            expected: "-   item\n\n\n    code\n\n\nend"
+        ),
+        PositionDisplayCase(
+            id: "F4 fence in tab list",
+            source: "-\titem\n\n\t```swift\n\tlet x = 1\n\t```\n\nend",
+            expected: "-\titem\n\n\n\tlet x = 1\n\n\nend"
+        ),
+        PositionDisplayCase(
+            id: "F4 indented code backticks stay visible",
+            source: "    ```\n    not a fence",
+            expected: "    ```\n    not a fence"
+        ),
+    ]
+
+    static let autolinkCases: [PositionLinkCase] = [
+        PositionLinkCase(
+            id: "F5 autolinks",
+            source: "See <https://example.com> and <user@example.com> and https://gfm.example.com and www.example.com.\n\nend",
+            links: ["<https://example.com>", "<user@example.com>"],
+            hasSyntaxMarkers: false
+        ),
+        PositionLinkCase(
+            id: "F5 autolink continuation",
+            source: "para\n<https://example.com> **bold**\n\nend",
+            links: ["<https://example.com>"],
+            hasSyntaxMarkers: true
+        ),
+        PositionLinkCase(
+            id: "F5 autolink in quote continuation",
+            source: "> para\n> <https://example.com> **bold**\n\nend",
+            links: ["<https://example.com>"],
+            hasSyntaxMarkers: true
+        ),
+    ]
+
+    @Test("H06: Fenced code blocks inside indented containers hide their fences", arguments: listFenceCases)
+    func listFenceDisplay(_ sample: PositionDisplayCase) {
+        #expect(positionDisplay(sample.source) == sample.expected)
+    }
+
+    @Test("H06: Angle-bracket autolinks keep a link span without hiding markers", arguments: autolinkCases)
+    func autolinkSpans(_ sample: PositionLinkCase) {
+        let source = sample.source
+        let analysis = MarkdownAnalysis(source: source)
+        let links = analysis.spans.filter { $0.kind == .link }.map { positionText(source, $0.range) }
+        #expect(links == sample.links)
+        let markerTexts = analysis.spans.filter { $0.kind == .syntaxMarker }.map { positionText(source, $0.range) }
+        #expect(markerTexts.contains { $0.contains("<") } == false)
+        #expect(markerTexts.isEmpty == !sample.hasSyntaxMarkers)
+    }
+
+    // MARK: H06 — round 2 finding 1, strict link tails
+
+    static let strictLinkTailCases: [PositionTailCase] = [
+        PositionTailCase(
+            id: "F1 balanced parentheses in destination",
+            source: "see [site](https://x.test/a_(b)_c) tail\n\nend",
+            link: "[site](https://x.test/a_(b)_c)",
+            tail: "](https://x.test/a_(b)_c)"
+        ),
+        PositionTailCase(
+            id: "F1 angle destination with parenthesis and quoted title",
+            source: "see [site](<https://x.test/a)b> \"ti)tle\") tail\n\nend",
+            link: "[site](<https://x.test/a)b> \"ti)tle\")",
+            tail: "](<https://x.test/a)b> \"ti)tle\")"
+        ),
+        PositionTailCase(
+            id: "F1 single-quoted title with parenthesis",
+            source: "see [site](https://x.test 'ti)tle') tail\n\nend",
+            link: "[site](https://x.test 'ti)tle')",
+            tail: "](https://x.test 'ti)tle')"
+        ),
+        PositionTailCase(
+            id: "F1 parenthesized title",
+            source: "see [site](https://x.test (title)) tail\n\nend",
+            link: "[site](https://x.test (title))",
+            tail: "](https://x.test (title))"
+        ),
+        PositionTailCase(
+            id: "F1 full reference tail",
+            source: "see [site][ref] tail\n\n[ref]: https://x.test\n\nend",
+            link: "[site][ref]",
+            tail: "][ref]"
+        ),
+        PositionTailCase(
+            id: "F1 collapsed reference tail",
+            source: "see [site][] tail\n\n[site]: https://x.test\n\nend",
+            link: "[site][]",
+            tail: "][]"
+        ),
+        PositionTailCase(
+            id: "F1 shortcut reference tail",
+            source: "see [site] tail\n\n[site]: https://x.test\n\nend",
+            link: "[site]",
+            tail: "]"
+        ),
+    ]
+
+    @Test("H06: Strict link tails accept balanced destinations, titles and references", arguments: strictLinkTailCases)
+    func strictLinkTails(_ sample: PositionTailCase) {
+        let source = sample.source
+        let analysis = MarkdownAnalysis(source: source)
+        let links = analysis.spans.filter { $0.kind == .link }.map { positionText(source, $0.range) }
+        #expect(links == [sample.link])
+        let markers = analysis.spans.filter { $0.kind == .syntaxMarker }.map { positionText(source, $0.range) }
+        #expect(markers.contains("["))
+        #expect(markers.contains(sample.tail))
+    }
+
+    static let strictImageTailCases: [PositionImageCase] = [
+        PositionImageCase(
+            id: "F1 image label with escaped bracket",
+            source: "![alt \\] text](a.png) tail\n\nend",
+            image: "![alt \\] text](a.png)"
+        ),
+        PositionImageCase(
+            id: "F1 image label with bracket in code span",
+            source: "![alt `]` text](a.png) tail\n\nend",
+            image: "![alt `]` text](a.png)"
+        ),
+        PositionImageCase(
+            id: "F1 image label with nested brackets",
+            source: "![outer [inner]](a.png) tail\n\nend",
+            image: "![outer [inner]](a.png)"
+        ),
+        PositionImageCase(
+            id: "F1 image destination with parentheses",
+            source: "![alt](a(b).png) tail\n\nend",
+            image: "![alt](a(b).png)"
+        ),
+        PositionImageCase(
+            id: "F1 image angle destination",
+            source: "![alt](<a)b.png>) tail\n\nend",
+            image: "![alt](<a)b.png>)"
+        ),
+        PositionImageCase(
+            id: "F1 image quoted title",
+            source: "![alt](a.png \"title)\") tail\n\nend",
+            image: "![alt](a.png \"title)\")"
+        ),
+    ]
+
+    @Test("H06: Strict image tails accept escapes, code spans and bracketed labels", arguments: strictImageTailCases)
+    func strictImageTails(_ sample: PositionImageCase) throws {
+        let image = try #require(MarkdownAnalysis(source: sample.source).images.first)
+        #expect(positionText(sample.source, image.range) == sample.image)
+    }
+
+    // MARK: H06 — round 2 finding 1, multi-line inlines
+
+    static let multilineInlineCases: [PositionDisplayCase] = [
+        PositionDisplayCase(
+            id: "F1 shifted link hides hello world",
+            source: "[x\n](1234567890123456789012) [a](b) hello world (foo) [c](https://example.com)\n\nend",
+            expected: "x a hello world (foo) c\n\nend"
+        ),
+        PositionDisplayCase(
+            id: "F1 shifted image hides hello world",
+            source: "[x\n](12345678901234567890123) ![a](b) hello world (foo) ![c](https://example.com)\n\nend",
+            expected: "x \u{FFFC} hello world (foo) \u{FFFC}\n\nend"
+        ),
+        PositionDisplayCase(
+            id: "F1 multi-line code span shifted link",
+            source: "Run `a\n123456789012345678901234` [a](b) hello world (foo) [c](https://example.com)\n\nend",
+            expected: "Run a\n123456789012345678901234 a hello world (foo) c\n\nend"
+        ),
+        PositionDisplayCase(
+            id: "F1 multi-line code span shifted image",
+            source: "Run `a\n1234567890123456789012345` ![a](b) hello world (foo) ![c](https://example.com)\n\nend",
+            expected: "Run a\n1234567890123456789012345 \u{FFFC} hello world (foo) \u{FFFC}\n\nend"
+        ),
+        PositionDisplayCase(
+            id: "F1 multi-line HTML tag shifted link",
+            source: "para <span\nclass=\"1234567890123456\"> [a](b) hello world (foo) [c](https://example.com)\n\nend",
+            expected: "para <span\nclass=\"1234567890123456\"> a hello world (foo) c\n\nend"
+        ),
+        PositionDisplayCase(
+            id: "F1 multi-line HTML comment shifted link",
+            source: "para <!--\n123456789012345678901 --> [a](b) hello world (foo) [c](https://example.com)\n\nend",
+            expected: "para <!--\n123456789012345678901 --> a hello world (foo) c\n\nend"
+        ),
+        PositionDisplayCase(
+            id: "F1 multi-line code before bold",
+            source: "Run `swift test\n--filter Foo` to check **results**!\n\nend",
+            expected: "Run swift test\n--filter Foo to check results!\n\nend"
+        ),
+        PositionDisplayCase(
+            id: "F1 multi-line code inside strong",
+            source: "**a `b\nc`** *em*\n\nend",
+            expected: "a b\nc em\n\nend"
+        ),
+        PositionDisplayCase(
+            id: "F1 multi-line code inside link label",
+            source: "[`a\nb`](https://x.test) **bold**\n\nend",
+            expected: "a\nb bold\n\nend"
+        ),
+        PositionDisplayCase(
+            id: "F1 multi-line link before bold",
+            source: "[link\n](https://x.test) **bold**\n\nend",
+            expected: "link bold\n\nend"
+        ),
+        PositionDisplayCase(
+            id: "F1 multi-line image before bold",
+            source: "![alt\n](a.png) **bold**\n\nend",
+            expected: "\u{FFFC} bold\n\nend"
+        ),
+        PositionDisplayCase(
+            id: "F1 shifted bold markers after multi-line link",
+            source: "[x\n](abcde) **a** b **c**\n\nend",
+            expected: "x a b c\n\nend"
+        ),
+        PositionDisplayCase(
+            id: "F1 shifted code spans after multi-line code",
+            source: "first `12\n3` ``a`` `b` tail\n\nend",
+            expected: "first 12\n3 a b tail\n\nend"
+        ),
+    ]
+
+    @Test("H06: Multi-line inline nodes keep later line positions calibrated", arguments: multilineInlineCases)
+    func multilineInlineDisplay(_ sample: PositionDisplayCase) {
+        #expect(positionDisplay(sample.source) == sample.expected)
+    }
+
+    // MARK: H06 — round 2 finding 3, quote marker indentation
+
+    static let indentedQuoteLiteralCases: [PositionDisplayCase] = [
+        PositionDisplayCase(
+            id: "F3 one-space quote then four-space literal gt",
+            source: "   > a\n    > plain text\n\nend",
+            expected: "a\n    > plain text\n\nend"
+        ),
+        PositionDisplayCase(
+            id: "F3 one-space quote then four-space literal gt bold",
+            source: " > a\n    > **bold** literal\n\nend",
+            expected: "a\n    > bold literal\n\nend"
+        ),
+        PositionDisplayCase(
+            id: "F3 three-space quote then four-space literal gt bold",
+            source: "   > a\n    > **bold** literal\n\nend",
+            expected: "a\n    > bold literal\n\nend"
+        ),
+        PositionDisplayCase(
+            id: "F3 three-space quote then six-space literal gt bold",
+            source: "   > a\n      > **bold** literal\n\nend",
+            expected: "a\n      > bold literal\n\nend"
+        ),
+        PositionDisplayCase(
+            id: "F3 nested quote with literal gt on line 2",
+            source: ">    > a\n>      > **bold** literal\n\nend",
+            expected: "a\n     > bold literal\n\nend"
+        ),
+    ]
+
+    @Test("H06: Quote markers are measured from their container content column", arguments: indentedQuoteLiteralCases)
+    func indentedQuoteLiteralDisplay(_ sample: PositionDisplayCase) {
+        #expect(positionDisplay(sample.source) == sample.expected)
+    }
+
+    @Test("H06: The first line of a quote hides its leading whitespace")
+    func indentedQuoteFirstLineLeadingWhitespace() {
+        let source = "   > indented quote\n   > line 2\n\nend"
+        #expect(positionDisplay(source) == "indented quote\nline 2\n\nend")
+    }
+
     // MARK: H09 — finding 7
 
     @Test("H09: Quote markers past a list marker parse in less than five seconds")
@@ -318,6 +623,24 @@ struct HardeningPositionTests {
                         sample = container + "first " + lineBreak + indent + inlineElements[inlineIndex] + " tail"
                     }
                     samples.append(sample)
+                }
+            }
+        }
+        let crossings = [
+            ("`cross", "close`"),
+            ("[link", "label](https://cross.test)"),
+            ("![alt", "label](x.png)"),
+            ("<span", "class=\"x\">"),
+        ]
+        let suffix = "[a](b) hello world (foo) [c](https://x.test) **a** b **c**"
+        for container in containers {
+            for lineBreak in lineBreaks {
+                for indent in indents {
+                    for crossing in crossings {
+                        samples.append(
+                            container + "first " + crossing.0 + lineBreak + indent + crossing.1 + " " + suffix
+                        )
+                    }
                 }
             }
         }
@@ -483,6 +806,8 @@ struct HardeningPositionTests {
         return violations
     }
 
+    static let strongCountExceptions: [(sample: String, reason: String)] = []
+
     @Test("H06: Generated samples hide only syntax and never remove protected characters")
     func generatedSampleProperty() {
         let samples = Self.generatedSamples()
@@ -493,6 +818,23 @@ struct HardeningPositionTests {
             #expect(markerProblems.isEmpty, "sample \(sample.debugDescription): \(markerProblems)")
             let removalProblems = Self.removalViolations(source: sample, analysis: analysis)
             #expect(removalProblems.isEmpty, "sample \(sample.debugDescription): \(removalProblems)")
+            let document = Document(parsing: parseableText(sample))
+            var counter = StrongNodeCounter()
+            counter.visit(document)
+            let strongSpans = analysis.spans.filter { $0.kind == .strong }.count
+            if !Self.strongCountExceptions.contains(where: { $0.sample == sample }) {
+                #expect(
+                    strongSpans == counter.count,
+                    "sample \(sample.debugDescription): \(strongSpans) strong spans for \(counter.count) strong nodes"
+                )
+            }
+            if sample.contains("hello world (foo)") {
+                let display = MarkdownProjection(
+                    analysis: analysis,
+                    selection: NSRange(location: (sample as NSString).length, length: 0)
+                ).string
+                #expect(display.contains("hello world (foo)"), "sample \(sample.debugDescription): \(display.debugDescription)")
+            }
         }
     }
 }
