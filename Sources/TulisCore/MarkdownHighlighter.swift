@@ -201,7 +201,9 @@ func parseableText(_ source: String) -> String {
 }
 
 func isIndentedCode(language: String?, code: String, openingText: String) -> Bool {
-    language == nil && !openingText.isEmpty && code.hasPrefix(parseableText(openingText + "\n"))
+    guard language == nil, !openingText.isEmpty else { return false }
+    // Without a line break after it, a backslash at the end of the note is not replaced before parsing.
+    return code.hasPrefix(parseableText(openingText + "\n")) || code.hasPrefix(parseableText(openingText) + "\n")
 }
 
 private func parseableTextNeedsChange(_ source: String, maxQuoteDepth: Int) -> Bool {
@@ -332,7 +334,7 @@ private func needsLargeStack(_ source: String) -> Bool {
                isLetterOrDigit(previousScalar), isLetterOrDigit(nextScalar) { counts = false }
         }
         if counts, value == 0x5B || value == 0x2A || value == 0x5F || value == 0x7E {
-            inlineMarkers += 1
+            inlineMarkers += value == 0x5B ? 2 : 1
             if inlineMarkers > 2000 { return true }
         }
         previousScalar = scalar
