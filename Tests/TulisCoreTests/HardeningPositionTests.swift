@@ -67,7 +67,7 @@ private func markerTexts(_ source: String) -> [String] {
 @Suite("Hardening: source positions")
 struct HardeningPositionTests {
 
-    // MARK: H06 — findings 1-6
+    // MARK: H06 — multi-line text
 
     static let setextHeadingCases: [PositionDisplayCase] = [
         PositionDisplayCase(
@@ -304,7 +304,7 @@ struct HardeningPositionTests {
         #expect(markerTexts(sample.source).sorted() == sample.markers.sorted())
     }
 
-    // MARK: H06 — round 2 findings 4 and 5
+    // MARK: H06 — fences in containers and autolinks
 
     static let listFenceCases: [PositionDisplayCase] = [
         PositionDisplayCase(
@@ -371,7 +371,7 @@ struct HardeningPositionTests {
         #expect(markerTexts.isEmpty == !sample.hasSyntaxMarkers)
     }
 
-    // MARK: H06 — round 2 finding 1, strict link tails
+    // MARK: H06 — link and image tails
 
     static let strictLinkTailCases: [PositionTailCase] = [
         PositionTailCase(
@@ -468,7 +468,7 @@ struct HardeningPositionTests {
         #expect(positionText(sample.source, image.range) == sample.image)
     }
 
-    // MARK: H06 — round 2 finding 1, multi-line inlines
+    // MARK: H06 — multi-line inlines
 
     static let multilineInlineCases: [PositionDisplayCase] = [
         PositionDisplayCase(
@@ -543,7 +543,7 @@ struct HardeningPositionTests {
         #expect(positionDisplay(sample.source) == sample.expected)
     }
 
-    // MARK: H06 — round 2 finding 3, quote marker indentation
+    // MARK: H06 — quote marker indentation
 
     static let indentedQuoteLiteralCases: [PositionDisplayCase] = [
         PositionDisplayCase(
@@ -584,7 +584,7 @@ struct HardeningPositionTests {
         #expect(positionDisplay(source) == "indented quote\nline 2\n\nend")
     }
 
-    // MARK: H06 — round 3 findings 1-6
+    // MARK: H06 — link labels, indented code and quoted lists
 
     static let linkLabelEndCases: [PositionDisplayCase] = [
         PositionDisplayCase(
@@ -713,7 +713,7 @@ struct HardeningPositionTests {
         #expect(positionDisplay(sample.source) == sample.expected)
     }
 
-    // MARK: H09 — finding 7
+    // MARK: H09 — quote markers past a list marker
 
     @Test("H09: Quote markers past a list marker parse in less than five seconds")
     func quoteDepthPastListMarkerIsLinear() {
