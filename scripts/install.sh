@@ -24,7 +24,7 @@ if ! ditto build/Tulis.app "$NEW_APP"; then
 fi
 
 had_old=false
-if [[ -e "$APP" ]]; then
+if [[ -e "$APP" || -L "$APP" ]]; then
   if ! mv "$APP" "$OLD_APP"; then
     rm -rf "$STAGE"
     exit 1

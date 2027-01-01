@@ -36,6 +36,10 @@ if [[ ${#files[@]} -eq 0 ]]; then
 fi
 
 for path in "${files[@]}"; do
+  if [[ "$path" == */ ]]; then
+    echo "tulis: $path is a directory; Tulis opens files" >&2
+    exit 1
+  fi
   if [[ -L "$path" && ! -e "$path" ]]; then
     echo "tulis: $path is a broken symbolic link" >&2
     exit 1
