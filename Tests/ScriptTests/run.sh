@@ -235,6 +235,12 @@ case_dash_folder_resolves_inside_it() {
   opened_with -b "$bundle_id" "$case_dir/-L/notes.md"
 }
 
+case_trailing_slash_rejected() {
+  new_case || return 2
+  run_tulis -- new.md missing/
+  [[ $status -eq 1 && ! -e "$case_dir/new.md" && ! -f "$OPEN_LOG" ]]
+}
+
 check "tulis: a new file is created empty and opened" case_new_file
 check "tulis: an existing file is opened unchanged" case_existing_file
 check "tulis: a name with spaces is passed as one path" case_name_with_spaces
@@ -249,13 +255,14 @@ check "tulis: a symlink to an existing file opens it without changing it" case_s
 
 check "tulis: an existing file keeps its content when a later option is invalid" case_existing_file_survives_invalid_option
 
-known_issue H12 "tulis: a dangling symlink is rejected and left alone" case_dangling_symlink_creates_nothing
-known_issue H12 "tulis: an invalid option after a file name leaves no empty file behind" case_invalid_option_after_file_leaves_no_file
-known_issue H12 "tulis: CDPATH does not turn the path into two lines" case_cdpath_gives_one_path
-known_issue H12 "tulis: a folder named -L resolves to that folder" case_dash_folder_resolves_inside_it
-known_issue H12 "tulis: CDPATH does not redirect to another folder" case_cdpath_does_not_redirect
-known_issue H12 "tulis: a folder named - resolves to that folder" case_folder_named_dash
-known_issue H12 "tulis: a directory after a new file name leaves no empty file behind" case_later_directory_leaves_no_file
+check "tulis: a dangling symlink is rejected and left alone" case_dangling_symlink_creates_nothing
+check "tulis: an invalid option after a file name leaves no empty file behind" case_invalid_option_after_file_leaves_no_file
+check "tulis: CDPATH does not turn the path into two lines" case_cdpath_gives_one_path
+check "tulis: a folder named -L resolves to that folder" case_dash_folder_resolves_inside_it
+check "tulis: CDPATH does not redirect to another folder" case_cdpath_does_not_redirect
+check "tulis: a folder named - resolves to that folder" case_folder_named_dash
+check "tulis: a directory after a new file name leaves no empty file behind" case_later_directory_leaves_no_file
+check "tulis: a path ending in a slash leaves no earlier file behind" case_trailing_slash_rejected
 
 # --- scripts/install.sh: H13 -----------------------------------------------------------------
 
@@ -294,8 +301,19 @@ case_install_removes_stale_files() {
   [[ ! -e "$case_dir/Apps/Tulis.app/Contents/Resources/stale.txt" ]]
 }
 
+case_install_replaces_dangling_symlink() {
+  new_case || return 2
+  mkdir -p "$case_dir/Apps" || return 2
+  ln -s nowhere "$case_dir/Apps/Tulis.app" || return 2
+  run_install || return 2
+  [[ $status -eq 0 ]] || return 2
+  [[ ! -L "$case_dir/Apps/Tulis.app" && -d "$case_dir/Apps/Tulis.app" ]] || return 1
+  [[ "$(cat "$case_dir/Apps/Tulis.app/Contents/Resources/tulis")" == "new" ]]
+}
+
 check "install: a fresh install copies the app and links the command" case_install_fresh
-known_issue H13 "install: an update leaves no files of the old version behind" case_install_removes_stale_files
+check "install: an update leaves no files of the old version behind" case_install_removes_stale_files
+check "install: a dangling target symlink is replaced like an old app" case_install_replaces_dangling_symlink
 
 printf '\n%d passed, %d known issues, %d failed\n' "$passed" "$known" "$failed"
 [[ $failed -eq 0 ]]

@@ -22,10 +22,12 @@ public struct MarkdownAssetStore {
         case invalidFileExtension
         case unsafeAssetDirectory
         case unableToCreateAsset
+        case unableToRemoveLocation
     }
 
     public static let defaultMaximumImageBytes = 25 * 1024 * 1024
     private static let allowedExtensions: Set<String> = ["png", "jpg", "jpeg", "gif", "tif", "tiff", "heic", "webp"]
+    private static let pngTypeIdentifier = "public.png"
 
     private let maximumImageBytes: Int
     private let fileManager: FileManager
@@ -48,6 +50,8 @@ public struct MarkdownAssetStore {
             throw AssetError.invalidFileExtension
         }
 
+        let imageData = Self.hasImageLocation(source) ? try Self.removingImageLocation(from: data, source: source) : data
+
         let assetsDirectory = documentURL.deletingLastPathComponent()
             .appendingPathComponent(documentURL.deletingPathExtension().lastPathComponent + ".assets", isDirectory: true)
         try createSafeAssetDirectory(assetsDirectory)
@@ -58,7 +62,7 @@ public struct MarkdownAssetStore {
             let candidateName = index == 1 ? "\(stem)-image.\(ext.lowercased())" : "\(stem)-image-\(index).\(ext.lowercased())"
             let destination = assetsDirectory.appendingPathComponent(candidateName, isDirectory: false)
             do {
-                try data.write(to: destination, options: .withoutOverwriting)
+                try imageData.write(to: destination, options: .withoutOverwriting)
                 let relativePath = assetsDirectory.lastPathComponent + "/" + candidateName
                 let encodedPath = encodeMarkdownPath(relativePath)
                 return ImportedAsset(relativePath: relativePath, fileURL: destination, markdown: "![](\(encodedPath))")
@@ -124,5 +128,94 @@ public struct MarkdownAssetStore {
         let cleaned = String(stem.unicodeScalars.map { CharacterSet.alphanumerics.contains($0) || $0 == "-" || $0 == "_" ? Character($0) : "-" })
             .trimmingCharacters(in: CharacterSet(charactersIn: "-"))
         return cleaned.isEmpty ? "image" : cleaned
+    }
+
+    private static func hasImageLocation(_ source: CGImageSource) -> Bool {
+        let count = CGImageSourceGetCount(source)
+        for index in 0..<count {
+            if let properties = CGImageSourceCopyPropertiesAtIndex(source, index, nil) as? [String: Any],
+               properties[kCGImagePropertyGPSDictionary as String] != nil {
+                return true
+            }
+            if let metadata = CGImageSourceCopyMetadataAtIndex(source, index, nil),
+               metadataHasGPSTags(metadata) {
+                return true
+            }
+        }
+        return false
+    }
+
+    private static func metadataHasGPSTags(_ metadata: CGImageMetadata) -> Bool {
+        var found = false
+        let options = [kCGImageMetadataEnumerateRecursively as String: true] as CFDictionary
+        CGImageMetadataEnumerateTagsUsingBlock(metadata, nil, options) { path, _ in
+            if (path as String).contains("GPS") {
+                found = true
+                return false
+            }
+            return true
+        }
+        return found
+    }
+
+    private static func gpsTagPaths(in metadata: CGImageMetadata) -> [String] {
+        var paths: [String] = []
+        let options = [kCGImageMetadataEnumerateRecursively as String: true] as CFDictionary
+        CGImageMetadataEnumerateTagsUsingBlock(metadata, nil, options) { path, _ in
+            let pathString = path as String
+            if pathString.contains("GPS") {
+                paths.append(pathString)
+            }
+            return true
+        }
+        return paths
+    }
+
+    private static func firstMetadata(of source: CGImageSource) -> CGImageMetadata? {
+        for index in 0..<CGImageSourceGetCount(source) {
+            if let metadata = CGImageSourceCopyMetadataAtIndex(source, index, nil) {
+                return metadata
+            }
+        }
+        return nil
+    }
+
+    private static func removingImageLocation(from data: Data, source: CGImageSource) throws -> Data {
+        guard let type = CGImageSourceGetType(source) else { throw AssetError.unableToRemoveLocation }
+        let imageCount = CGImageSourceGetCount(source)
+        let stripped: Data
+        if (type as String) == pngTypeIdentifier {
+            guard let pngStripped = PNGLocation.removingLocation(from: data) else {
+                throw AssetError.unableToRemoveLocation
+            }
+            stripped = pngStripped
+        } else {
+            guard let metadata = firstMetadata(of: source),
+                  let mutableMetadata = CGImageMetadataCreateMutableCopy(metadata) else {
+                throw AssetError.unableToRemoveLocation
+            }
+            for path in gpsTagPaths(in: metadata) {
+                _ = CGImageMetadataRemoveTagWithPath(mutableMetadata, nil, path as CFString)
+            }
+
+            let output = NSMutableData()
+            guard let destination = CGImageDestinationCreateWithData(output as CFMutableData, type, imageCount, nil) else {
+                throw AssetError.unableToRemoveLocation
+            }
+            let options: [String: Any] = [
+                kCGImageDestinationMetadata as String: mutableMetadata,
+                kCGImageDestinationMergeMetadata as String: false,
+            ]
+            guard CGImageDestinationCopyImageSource(destination, source, options as CFDictionary, nil) else {
+                throw AssetError.unableToRemoveLocation
+            }
+            stripped = output as Data
+        }
+        guard let checkSource = CGImageSourceCreateWithData(stripped as CFData, nil),
+              CGImageSourceGetCount(checkSource) == imageCount,
+              !hasImageLocation(checkSource) else {
+            throw AssetError.unableToRemoveLocation
+        }
+        return stripped
     }
 }
