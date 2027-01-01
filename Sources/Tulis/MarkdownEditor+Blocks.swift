@@ -46,9 +46,12 @@ extension MarkdownEditor.Coordinator {
             let original = (source as NSString).substring(with: edit.originalRange)
             let sessionRange = SessionRange(edit.range)
             liveCellUndoRange = sessionRange
-            registerUndo(replacing: original, selection: sourceSelection, rangeLength: replacement.utf16.count) { sessionRange.range }
+            registerUndo(replacing: original, selection: sourceSelection, rangeLength: replacement.utf16.count,
+                         extraChanges: { sessionRange.extraChanges }) { sessionRange.range }
             textView?.undoManager?.setActionName("Edit Table Cell")
             edit.changed = true
+        } else {
+            liveCellUndoRange?.extraChanges += 1
         }
         if automaticBlock == nil { remapEditingBlock(from: source, to: newSource) }
         source = newSource
@@ -166,6 +169,9 @@ extension MarkdownEditor.Coordinator {
     func openBlockBeingTyped(selection: NSRange, oldAnalysis: MarkdownAnalysis, change: SourceChange) {
         guard let block = editableBlock(around: selection, in: currentAnalysis, strictlyInside: false),
               !existed(block, before: change, in: oldAnalysis) else { return }
+        // An edit from outside can change the block that is open through Edit. That one stays open until Done.
+        if let open = editingBlockRange,
+           open.location == block.range.location || NSUnionRange(open, block.range) == open { return }
         showAutomaticBlock(block)
     }
 
