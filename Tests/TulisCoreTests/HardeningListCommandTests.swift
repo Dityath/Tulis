@@ -48,36 +48,28 @@ struct HardeningListCommandTests {
     func outdentCaretAtLineStart() throws {
         let result = try run(.outdent, "- a\n  - b", caret(4))
         try #require(result.source == "- a\n- b")
-        withKnownIssue("H05a") {
-            #expect(result.selection == caret(4))
-        }
+        #expect(result.selection == caret(4))
     }
 
     @Test("H05a: Shift+Tab with the caret inside the indentation moves it to the start of that line")
     func outdentCaretInsideIndentation() throws {
         let result = try run(.outdent, "- a\n  - b", caret(5))
         try #require(result.source == "- a\n- b")
-        withKnownIssue("H05a") {
-            #expect(result.selection == caret(4))
-        }
+        #expect(result.selection == caret(4))
     }
 
     @Test("H05a: Shift+Tab on a selected nested line keeps exactly that line selected")
     func outdentWholeLineSelection() throws {
         let result = try run(.outdent, "- a\n  - b", NSRange(location: 4, length: 5))
         try #require(result.source == "- a\n- b")
-        withKnownIssue("H05a") {
-            #expect(result.selection == NSRange(location: 4, length: 3))
-        }
+        #expect(result.selection == NSRange(location: 4, length: 3))
     }
 
     @Test("H05a: Shift+Tab at the start of a nested ordered line keeps the caret there")
     func outdentOrderedCaretAtLineStart() throws {
         let result = try run(.outdent, "1. a\n   1. b", caret(5))
         try #require(result.source == "1. a\n2. b")
-        withKnownIssue("H05a") {
-            #expect(result.selection == caret(5))
-        }
+        #expect(result.selection == caret(5))
     }
 
     @Test("H05a: Shift+Tab with the caret in the item text keeps it before the same character")
@@ -106,9 +98,7 @@ struct HardeningListCommandTests {
         let left = try pressEnter(continued)
         try #require(left == EditorState(source: list.source + "\n", selection: end(list.source + "\n")))
         let result = try pressEnter(left)
-        withKnownIssue("H05b") {
-            #expect(result == EditorState(source: list.expected, selection: end(list.expected)))
-        }
+        #expect(result == EditorState(source: list.expected, selection: end(list.expected)))
     }
 
     static let blankLineBelowList: [HardeningCommandCase] = [
@@ -120,9 +110,7 @@ struct HardeningListCommandTests {
     @Test("H05b: Tab on the blank line below a list leaves the item above alone", arguments: blankLineBelowList)
     func tabBelowListLeavesItemAlone(_ list: HardeningCommandCase) throws {
         let result = try run(.indent, list.source, end(list.source))
-        withKnownIssue("H05b") {
-            #expect(result.source == list.expected)
-        }
+        #expect(result.source == list.expected)
     }
 
     static let blankLineBelowNestedList: [HardeningCommandCase] = [
@@ -134,9 +122,7 @@ struct HardeningListCommandTests {
     @Test("H05b: Shift+Tab on the blank line below a nested list leaves the item above alone", arguments: blankLineBelowNestedList)
     func shiftTabBelowListLeavesItemAlone(_ list: HardeningCommandCase) throws {
         let result = try run(.outdent, list.source, end(list.source))
-        withKnownIssue("H05b") {
-            #expect(result.source == list.expected)
-        }
+        #expect(result.source == list.expected)
     }
 
     static let enterAtEndOfLastItem: [HardeningCommandCase] = [
@@ -183,25 +169,19 @@ struct HardeningListCommandTests {
     @Test("H05c: Heading on the empty last line changes only that line")
     func headingOnEmptyLastLine() throws {
         let result = try run(.heading(1), "hello\n", caret(6))
-        withKnownIssue("H05c") {
-            #expect(result.source == "hello\n# ")
-        }
+        #expect(result.source == "hello\n# ")
     }
 
     @Test("H05c: Heading on the empty last line puts the caret after the new marker")
     func headingOnEmptyLastLineCaret() throws {
         let result = try run(.heading(1), "hello\n", caret(6))
-        withKnownIssue("H05c") {
-            #expect(result.selection == caret(8))
-        }
+        #expect(result.selection == caret(8))
     }
 
     @Test("H05c: Paragraph on the empty last line keeps the heading above")
     func paragraphOnEmptyLastLine() throws {
         let result = try run(.paragraph, "# Title\n", caret(8))
-        withKnownIssue("H05c") {
-            #expect(result.source == "# Title\n")
-        }
+        #expect(result.source == "# Title\n")
     }
 
     @Test("H05c: Heading with the caret inside a line changes that line")
@@ -235,9 +215,7 @@ struct HardeningListCommandTests {
           arguments: selectionsThatAreNotOneLink)
     func linkCommandKeepsText(_ selection: HardeningCommandCase) throws {
         let result = try run(.link, selection.source, NSRange(location: 0, length: (selection.source as NSString).length))
-        withKnownIssue("H05d") {
-            #expect(result.source == selection.expected)
-        }
+        #expect(result.source == selection.expected)
     }
 
     @Test("H05d: The link command on exactly one link unwraps it to its label")
@@ -257,5 +235,11 @@ struct HardeningListCommandTests {
         let source = "lihat catatan"
         let result = try run(.link, source, NSRange(location: 6, length: 7))
         #expect(result == EditorState(source: "lihat [catatan](url)", selection: NSRange(location: 7, length: 7)))
+    }
+
+    @Test("H10c: Enter at the end of the last item in a CRLF list continues with CRLF")
+    func enterAtEndOfCRLFListContinuesWithCRLF() throws {
+        let result = try run(.newline, "- a\r\n- b", caret(8))
+        #expect(result == EditorState(source: "- a\r\n- b\r\n- ", selection: caret(12)))
     }
 }

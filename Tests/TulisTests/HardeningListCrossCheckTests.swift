@@ -13,9 +13,7 @@ struct HardeningListCrossCheckTests {
         h.command(#selector(NSResponder.insertBacktab(_:)))
         try #require(h.source == "- a\n- b", "\(h.state)")
         h.insert("x")
-        withKnownIssue("H05a") {
-            #expect(h.source == "- a\nx- b", "\(h.state)")
-        }
+        #expect(h.source == "- a\nx- b", "\(h.state)")
     }
 
     @Test("H05a: Shift+Tab with the caret in a nested item's text, then typing, types at the caret")
@@ -31,9 +29,7 @@ struct HardeningListCrossCheckTests {
     func enterBelowListInsertsPlainNewline() throws {
         let h = try HardeningEditor("- satu\n- dua\n", caret: 13)
         h.command(#selector(NSResponder.insertNewline(_:)))
-        withKnownIssue("H05b") {
-            #expect(h.source == "- satu\n- dua\n\n", "\(h.state)")
-        }
+        #expect(h.source == "- satu\n- dua\n\n", "\(h.state)")
     }
 
     @Test("H05b: Enter at the end of the last list item still continues the list")
