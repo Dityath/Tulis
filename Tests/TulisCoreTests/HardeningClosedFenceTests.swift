@@ -57,7 +57,7 @@ struct HardeningClosedFenceTests {
     }
 }
 
-struct ClosedFenceReviewCase: Sendable, CustomTestStringConvertible {
+struct ClosedFenceEdgeCase: Sendable, CustomTestStringConvertible {
     let name: String
     let source: String
     let closedStates: [Bool]
@@ -68,93 +68,93 @@ struct ClosedFenceReviewCase: Sendable, CustomTestStringConvertible {
 }
 
 extension HardeningClosedFenceTests {
-    nonisolated static let reviewCases: [ClosedFenceReviewCase] = [
-        ClosedFenceReviewCase(name: "unclosed list fence before closed fence", source: "- a\n  ```\n  x\n\n```\ny\n```\n",
+    nonisolated static let edgeCases: [ClosedFenceEdgeCase] = [
+        ClosedFenceEdgeCase(name: "unclosed list fence before closed fence", source: "- a\n  ```\n  x\n\n```\ny\n```\n",
                               closedStates: [false, true]),
-        ClosedFenceReviewCase(name: "unclosed tilde list fence before closed fence", source: "- a\n  ~~~\n  x\n\n~~~\ny\n~~~\n",
+        ClosedFenceEdgeCase(name: "unclosed tilde list fence before closed fence", source: "- a\n  ~~~\n  x\n\n~~~\ny\n~~~\n",
                               closedStates: [false, true]),
-        ClosedFenceReviewCase(name: "unclosed nested quote fence before closed fence", source: "> > ```\n> ```\n> code\n> ```\n",
+        ClosedFenceEdgeCase(name: "unclosed nested quote fence before closed fence", source: "> > ```\n> ```\n> code\n> ```\n",
                               closedStates: [false, true]),
-        ClosedFenceReviewCase(name: "four-space indented closing line is code", source: "```\ncode\n    ```\n",
+        ClosedFenceEdgeCase(name: "four-space indented closing line is code", source: "```\ncode\n    ```\n",
                               closedStates: [false], content: "code\n    ```", display: "```\ncode\n    ```\n"),
-        ClosedFenceReviewCase(name: "four-space indented CRLF closing line is code", source: "```\r\ncode\r\n    ```\r\n",
+        ClosedFenceEdgeCase(name: "four-space indented CRLF closing line is code", source: "```\r\ncode\r\n    ```\r\n",
                               closedStates: [false], content: "code\r\n    ```", display: "```\r\ncode\r\n    ```\r\n"),
-        ClosedFenceReviewCase(name: "tab indented closing line is code", source: "```\ncode\n\t```\n",
+        ClosedFenceEdgeCase(name: "tab indented closing line is code", source: "```\ncode\n\t```\n",
                               closedStates: [false], content: "code\n\t```", display: "```\ncode\n\t```\n"),
-        ClosedFenceReviewCase(name: "quoted closing line is code", source: "```\n> ```\n",
+        ClosedFenceEdgeCase(name: "quoted closing line is code", source: "```\n> ```\n",
                               closedStates: [false], display: "```\n> ```\n"),
-        ClosedFenceReviewCase(name: "nested quoted closing line in quote is code", source: "> ```\n> > ```\n",
+        ClosedFenceEdgeCase(name: "nested quoted closing line in quote is code", source: "> ```\n> > ```\n",
                               closedStates: [false], display: "> ```\n> > ```\n"),
-        ClosedFenceReviewCase(name: "nested tilde quoted closing line in quote is code", source: "> ~~~\n> > ~~~\n",
+        ClosedFenceEdgeCase(name: "nested tilde quoted closing line in quote is code", source: "> ~~~\n> > ~~~\n",
                               closedStates: [false], display: "> ~~~\n> > ~~~\n"),
-        ClosedFenceReviewCase(name: "quoted closing line in list is code", source: "- a\n  ```\n  code\n  > ```\n",
+        ClosedFenceEdgeCase(name: "quoted closing line in list is code", source: "- a\n  ```\n  code\n  > ```\n",
                               closedStates: [false], display: "- a\n  ```\n  code\n  > ```\n"),
-        ClosedFenceReviewCase(name: "deeply indented closing line in list is code", source: "- a\n  ```\n  code\n      ```\n",
+        ClosedFenceEdgeCase(name: "deeply indented closing line in list is code", source: "- a\n  ```\n  code\n      ```\n",
                               closedStates: [false], content: "  code\n      ```", display: "- a\n  ```\n  code\n      ```\n"),
-        ClosedFenceReviewCase(name: "deeply indented closing line in ordered list is code", source: "10. a\n    ```\n        ```\n",
+        ClosedFenceEdgeCase(name: "deeply indented closing line in ordered list is code", source: "10. a\n    ```\n        ```\n",
                               closedStates: [false], content: "        ```", display: "10. a\n    ```\n        ```\n"),
-        ClosedFenceReviewCase(name: "spaces after fence on closing line are code", source: "```\n``` ```\n",
+        ClosedFenceEdgeCase(name: "spaces after fence on closing line are code", source: "```\n``` ```\n",
                               closedStates: [false], content: "``` ```"),
-        ClosedFenceReviewCase(name: "lone CR fence content", source: "```\rcode\r```\r",
+        ClosedFenceEdgeCase(name: "lone CR fence content", source: "```\rcode\r```\r",
                               closedStates: [true], content: "code\r"),
-        ClosedFenceReviewCase(name: "indented code starting with vertical tab", source: "    \u{000B}```\n",
+        ClosedFenceEdgeCase(name: "indented code starting with vertical tab", source: "    \u{000B}```\n",
                               closedStates: [true]),
-        ClosedFenceReviewCase(name: "indented code starting with form feed", source: "    \u{000C}```\n",
+        ClosedFenceEdgeCase(name: "indented code starting with form feed", source: "    \u{000C}```\n",
                               closedStates: [true]),
-        ClosedFenceReviewCase(name: "five-space indented code", source: "     ```\n     x\n",
+        ClosedFenceEdgeCase(name: "five-space indented code", source: "     ```\n     x\n",
                               closedStates: [true]),
-        ClosedFenceReviewCase(name: "tab indented code with fence lines", source: "\t\t```\n\t\tx\n",
+        ClosedFenceEdgeCase(name: "tab indented code with fence lines", source: "\t\t```\n\t\tx\n",
                               closedStates: [true]),
-        ClosedFenceReviewCase(name: "CRLF indented code with fence lines", source: "    ```\r\n    x\r\n",
+        ClosedFenceEdgeCase(name: "CRLF indented code with fence lines", source: "    ```\r\n    x\r\n",
                               closedStates: [true]),
-        ClosedFenceReviewCase(name: "quoted tab indented code", source: ">\t\t```\n>\t\tx\n",
+        ClosedFenceEdgeCase(name: "quoted tab indented code", source: ">\t\t```\n>\t\tx\n",
                               closedStates: [true]),
-        ClosedFenceReviewCase(name: "fence indented by one space is unclosed", source: " ```\ncode\n",
+        ClosedFenceEdgeCase(name: "fence indented by one space is unclosed", source: " ```\ncode\n",
                               closedStates: [false], display: " ```\ncode\n"),
-        ClosedFenceReviewCase(name: "fence indented by two spaces is unclosed", source: "  ```\ncode\n",
+        ClosedFenceEdgeCase(name: "fence indented by two spaces is unclosed", source: "  ```\ncode\n",
                               closedStates: [false], display: "  ```\ncode\n"),
-        ClosedFenceReviewCase(name: "fence indented by three spaces is unclosed", source: "   ```\ncode\n",
+        ClosedFenceEdgeCase(name: "fence indented by three spaces is unclosed", source: "   ```\ncode\n",
                               closedStates: [false], display: "   ```\ncode\n"),
-        ClosedFenceReviewCase(name: "tilde fence with backtick info", source: "~~~ `foo`\ncode\n~~~\n",
+        ClosedFenceEdgeCase(name: "tilde fence with backtick info", source: "~~~ `foo`\ncode\n~~~\n",
                               closedStates: [true], content: "code\n"),
-        ClosedFenceReviewCase(name: "tilde fence with tildes in info", source: "~~~ ~~~\ncode\n~~~\n",
+        ClosedFenceEdgeCase(name: "tilde fence with tildes in info", source: "~~~ ~~~\ncode\n~~~\n",
                               closedStates: [true], content: "code\n"),
-        ClosedFenceReviewCase(name: "backtick fence with tilde info", source: "```~~~\ncode\n```\n",
+        ClosedFenceEdgeCase(name: "backtick fence with tilde info", source: "```~~~\ncode\n```\n",
                               closedStates: [true], content: "code\n"),
-        ClosedFenceReviewCase(name: "tilde fence with backtick info and no closer", source: "~~~ ```\ncode\n",
+        ClosedFenceEdgeCase(name: "tilde fence with backtick info and no closer", source: "~~~ ```\ncode\n",
                               closedStates: [false], content: "code"),
-        ClosedFenceReviewCase(name: "unicode closed fence", source: "```日本語 🙂\nlet s = \"🙂\"\n```\n",
+        ClosedFenceEdgeCase(name: "unicode closed fence", source: "```日本語 🙂\nlet s = \"🙂\"\n```\n",
                               closedStates: [true], content: "let s = \"🙂\"\n"),
-        ClosedFenceReviewCase(name: "unicode unclosed fence", source: "```日本語 🙂\nlet s = \"🙂\"\n",
+        ClosedFenceEdgeCase(name: "unicode unclosed fence", source: "```日本語 🙂\nlet s = \"🙂\"\n",
                               closedStates: [false], content: "let s = \"🙂\""),
-        ClosedFenceReviewCase(name: "empty document has no code block", source: "",
+        ClosedFenceEdgeCase(name: "empty document has no code block", source: "",
                               closedStates: []),
-        ClosedFenceReviewCase(name: "six backticks is an unclosed fence", source: "``````",
+        ClosedFenceEdgeCase(name: "six backticks is an unclosed fence", source: "``````",
                               closedStates: [false], display: "``````"),
-        ClosedFenceReviewCase(name: "opening fence only", source: "```",
+        ClosedFenceEdgeCase(name: "opening fence only", source: "```",
                               closedStates: [false], display: "```"),
-        ClosedFenceReviewCase(name: "opening fence and newline", source: "```\n",
+        ClosedFenceEdgeCase(name: "opening fence and newline", source: "```\n",
                               closedStates: [false], display: "```\n"),
-        ClosedFenceReviewCase(name: "opening fence and blank line", source: "```\n\n",
+        ClosedFenceEdgeCase(name: "opening fence and blank line", source: "```\n\n",
                               closedStates: [false], display: "```\n\n"),
-        ClosedFenceReviewCase(name: "empty closed fence with blank line", source: "```\n\n```\n",
+        ClosedFenceEdgeCase(name: "empty closed fence with blank line", source: "```\n\n```\n",
                               closedStates: [true], content: "\n"),
-        ClosedFenceReviewCase(name: "code line ending in backticks", source: "```\nlet x = ```\n",
+        ClosedFenceEdgeCase(name: "code line ending in backticks", source: "```\nlet x = ```\n",
                               closedStates: [false]),
-        ClosedFenceReviewCase(name: "closing fence with trailing x", source: "```\ncode\n```x\n",
+        ClosedFenceEdgeCase(name: "closing fence with trailing x", source: "```\ncode\n```x\n",
                               closedStates: [false], display: "```\ncode\n```x\n"),
-        ClosedFenceReviewCase(name: "CRLF closing fence with trailing whitespace", source: "```\r\ncode\r\n```\t \r\n",
+        ClosedFenceEdgeCase(name: "CRLF closing fence with trailing whitespace", source: "```\r\ncode\r\n```\t \r\n",
                               closedStates: [true], content: "code\r\n"),
-        ClosedFenceReviewCase(name: "unclosed list fence before image", source: "- a\n  ```\n  x\n\n![alt](a.png)\n",
+        ClosedFenceEdgeCase(name: "unclosed list fence before image", source: "- a\n  ```\n  x\n\n![alt](a.png)\n",
                               closedStates: [false], display: "- a\n  ```\n  x\n\n\u{FFFC}\n"),
-        ClosedFenceReviewCase(name: "unclosed list fence before table", source: "- a\n  ```\n  x\n\n| A | B |\n| --- | --- |\n| 1 | 2 |\n",
+        ClosedFenceEdgeCase(name: "unclosed list fence before table", source: "- a\n  ```\n  x\n\n| A | B |\n| --- | --- |\n| 1 | 2 |\n",
                               closedStates: [false], display: "- a\n  ```\n  x\n\n\u{FFFC}\n"),
-        ClosedFenceReviewCase(name: "fence after task marker", source: "- [x] ```\n  code\n",
+        ClosedFenceEdgeCase(name: "fence after task marker", source: "- [x] ```\n  code\n",
                               closedStates: [], display: "- [x] ```\n  code\n", caret: 0),
     ]
 
-    @Test("review inputs match closure, content and display", arguments: reviewCases)
-    func reviewCases(_ sample: ClosedFenceReviewCase) {
+    @Test("unusual inputs match closure, content and display", arguments: edgeCases)
+    func edgeCases(_ sample: ClosedFenceEdgeCase) {
         let analysis = MarkdownAnalysis(source: sample.source)
         #expect(analysis.codeBlocks.map(\.isClosed) == sample.closedStates, "\(sample.source.debugDescription)")
         if let content = sample.content, let block = analysis.codeBlocks.first {
@@ -167,7 +167,7 @@ extension HardeningClosedFenceTests {
         }
     }
 
-    @Test("review table range excludes its trailing newline")
+    @Test("table range excludes its trailing newline")
     func tableRange() {
         let source = "| A | B |\n| --- | --- |\n"
         #expect(MarkdownAnalysis(source: source).tables.first?.range == NSRange(location: 0, length: 23))

@@ -36,7 +36,6 @@ This document lists only open work. Available features are in the
 - [ ] Custom shortcuts
 - [ ] Localization (at least English & Indonesian)
 - [ ] Auto-update (Sparkle)
-- [ ] CLI command `tulis file.md`
 
 ## Priority 4 — Advanced syntax
 
@@ -55,6 +54,19 @@ This document lists only open work. Available features are in the
 - [ ] **Incremental styling** — the document is still reparsed on every keystroke. Measured median: **106.3–107.1 ms per character** in the latest recorded historical runs, down from 206 ms, on the 1,200-paragraph fixture, with a recorded caret-movement median of 0.4 ms — see the [large-document performance baseline](perf-baseline.md).
 - [ ] **Normalize TextKit fallback fonts** — `NSTextStorage` can replace emoji/CJK fonts with fallback fonts, while the render target continues to use the theme font. The attribute dictionary comparison in `TextStorageDiff.syncAttributes` then treats that run as perpetually different and rewrites its attributes on every refresh. Markdown content remains safe, but documents with many emoji/CJK characters may incur layout invalidation and repeated attribute writes. Compare resolved TextKit/CoreText fonts without masking explicit attribute changes, and measure performance separately.
 - [ ] Explicitly enable **spell check**
+
+## Known editor issues
+
+None of these lose text without a visible change, and Undo restores the earlier text.
+
+- [ ] Typing over a selected link, heading, or bold word from another paragraph also replaces its hidden syntax, including the URL
+- [ ] ⌘B or ⌘I on a whole word that is already bold or italic adds markers instead of removing them
+- [ ] Typing a backtick directly before a folded code block moves the caret past the block and inserts nothing
+- [ ] Typing a space in the indentation of a nested list item leaves the caret one position to the left
+- [ ] Return at the start of `1. [x] done` drops the checkbox
+- [ ] Tables with one or two dashes in the delimiter row are not recognised
+- [ ] The list item right after an unclosed code block can be styled as code
+- [ ] A file in an older encoding is saved as UTF-8 without a message when it contains characters that the encoding lacks
 
 ## Pending manual verification
 

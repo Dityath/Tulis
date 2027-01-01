@@ -21,6 +21,7 @@ resolved dependencies. Run the commands below from the repository root.
 | `Sources/TulisCore/` | Markdown analysis, projection, edits, tables, assets, and encoding |
 | `Tests/TulisTests/` | Native editor regression tests and performance harness |
 | `Tests/TulisCoreTests/` | Core behavior tests |
+| `Tests/ScriptTests/` | Tests for `tulis` and `install.sh` |
 | `Support/` | Bundle metadata, Icon Composer asset, ICNS, and PNG exports |
 | `scripts/` | Build, test, performance, and icon helpers |
 | `docs/` | Architecture, backlog, verification, and historical research |
@@ -61,12 +62,14 @@ directories.
 ```sh
 scripts/test.sh
 scripts/test.sh --filter SourceDiffTests
+bash Tests/ScriptTests/run.sh
 scripts/perf.sh
 ```
 
 Use `scripts/test.sh` for both core and native tests. It configures Swift Testing
 search paths for Command Line Tools and checks that started test runs print a
-completion summary. Extra arguments are forwarded to `swift test`.
+completion summary. Extra arguments are forwarded to `swift test`. The script tests run
+separately with `Tests/ScriptTests/run.sh`.
 
 Run `scripts/perf.sh` separately when collecting timings; parallel suites compete
 for CPU and distort measurements. See the [performance baseline](perf-baseline.md)
