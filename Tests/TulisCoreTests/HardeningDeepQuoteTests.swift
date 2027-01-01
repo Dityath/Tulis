@@ -1,0 +1,27 @@
+import Foundation
+import Testing
+@testable import TulisCore
+
+@Suite("Hardening: deeply nested quotes")
+struct HardeningDeepQuoteTests {
+
+    @Test("H09: 30,000 nested blockquote markers are parsed without crashing the process")
+    func deepQuoteDoesNotCrash() async {
+        await withKnownIssue("H09") {
+            // A stack overflow kills the whole process, so it has to run in a child process.
+            await #expect(processExitsWith: .success) {
+                // The app parses on the main thread; other threads have smaller stacks and would crash sooner.
+                await MainActor.run {
+                    _ = MarkdownAnalysis(source: String(repeating: "> ", count: 30_000) + "boom")
+                }
+            }
+        }
+    }
+
+    @Test("H09: Twenty nested blockquote levels are still parsed as quotes")
+    @MainActor func twentyLevelsAreQuotes() {
+        let analysis = MarkdownAnalysis(source: String(repeating: "> ", count: 20) + "deep")
+        #expect(analysis.spans.filter { $0.kind == .blockQuote }.count == 20)
+        #expect(analysis.blocks.filter { $0.kind == .quote }.count == 20)
+    }
+}
