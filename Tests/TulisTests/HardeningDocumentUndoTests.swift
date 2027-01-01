@@ -58,4 +58,46 @@ struct HardeningDocumentUndoTests {
         #expect(states(h, undo: true) == [typed, table], "\(h.state)")
         #expect(states(h, undo: false) == [table, typed], "\(h.state)")
     }
+
+    /// Saves by clearing the change count, types, and then checks after every Undo and Redo whether the document
+    /// counts as edited exactly when its text differs from the saved text.
+    private func checkEditedState(_ h: HardeningEditor, type: (HardeningEditor, String) throws -> Void, before: String, after: String) throws {
+        let document = NSDocument()
+        let controller = NSWindowController(window: h.window)
+        document.addWindowController(controller)
+        defer { document.removeWindowController(controller) }
+        try #require(h.undoManager === document.undoManager, "the editor does not use the document's undo manager")
+        h.undoManager.groupsByEvent = true
+        h.event {}
+        for key in before { try type(h, String(key)) }
+        document.updateChangeCount(.changeCleared)
+        let saved = h.source
+        for key in after { try type(h, String(key)) }
+        #expect(document.isDocumentEdited, "\(h.state)")
+        for _ in 0..<2 {
+            while h.undoManager.canUndo {
+                turn(h) { h.undoManager.undo() }
+                #expect(document.isDocumentEdited == (h.source != saved), "after Undo: \(h.state)")
+            }
+            while h.undoManager.canRedo {
+                turn(h) { h.undoManager.redo() }
+                #expect(document.isDocumentEdited == (h.source != saved), "after Redo: \(h.state)")
+            }
+        }
+    }
+
+    @Test("H16: Undo and Redo around a save keep the document's edited state correct",
+          arguments: [("ab", "cd"), ("ab cd", "efg hi"), ("a", "bcdef"), ("", "abc")])
+    func editedStateWhileTyping(before: String, after: String) throws {
+        let h = try HardeningEditor("")
+        try checkEditedState(h, type: { h, key in turn(h) { h.type(key) } }, before: before, after: after)
+    }
+
+    @Test("H16: Undo and Redo of a table cell around a save keep the document's edited state correct",
+          arguments: [("a", "b"), ("abc", "de"), ("", "abc")])
+    func editedStateInTableCell(before: String, after: String) throws {
+        let h = try HardeningEditor("| A |\n| --- |\n| 1 |")
+        let cell = try h.openCell(row: 1, column: 0)
+        try checkEditedState(h, type: { h, key in turn(h) { h.typeAtEnd(of: cell, key) } }, before: before, after: after)
+    }
 }

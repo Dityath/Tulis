@@ -9,7 +9,7 @@ import TulisCore
 @MainActor
 final class HardeningSourceBox {
     var value: String
-    weak var undoManager: UndoManager?
+    var undoManager: () -> UndoManager? = { nil }
     init(_ value: String) { self.value = value }
     var binding: Binding<String> { Binding(get: { self.value }, set: { self.set($0) }) }
 
@@ -17,7 +17,7 @@ final class HardeningSourceBox {
         let old = value
         guard old != newValue else { return }
         value = newValue
-        undoManager?.registerUndo(withTarget: self) { $0.set(old) }
+        undoManager()?.registerUndo(withTarget: self) { $0.set(old) }
     }
 }
 
@@ -65,7 +65,8 @@ struct HardeningEditor {
         TestWindowRetainer.retain(view)
         view.textContainer?.widthTracksTextView = true
         scroll.documentView = view
-        box.undoManager = view.undoManager
+        // Asked each time, because a test can put the window into a document later.
+        box.undoManager = { [weak view] in view?.undoManager }
         view.frame = NSRect(x: 0, y: 0, width: scroll.contentSize.width, height: 480)
         view.textContainer?.containerSize = NSSize(width: scroll.contentSize.width, height: .greatestFiniteMagnitude)
         coordinator.attach(view, scrollView: scroll)

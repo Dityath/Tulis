@@ -181,6 +181,41 @@ struct HardeningOpenBlockTests {
         #expect(h.source == start + expected, "\(h.state)")
     }
 
+    @Test("H01: a block opened through Edit stays open until Done when it is changed from outside")
+    func editSessionSurvivesEditFromOutside() throws {
+        let table = "| A | B |\n| --- | --- |\n| 1 | 2 |"
+        let h = try HardeningEditor("Intro\n\n" + table + "\n\nAfter", caret: 0)
+        h.coordinator.beginBlockEditing(NSRange(location: 7, length: (table as NSString).length))
+        h.view.setSelectedRange(NSRange(location: 7 + (table as NSString).length + 1, length: 0))
+        h.type("| 3 | 4 |")
+        #expect(h.source == "Intro\n\n" + table + "\n| 3 | 4 |\nAfter", "\(h.state)")
+        h.view.setSelectedRange(NSRange(location: 2, length: 0))
+        #expect(h.coordinator.editingBlockRange != nil, "\(h.state)")
+        #expect(h.view.string == h.source, "\(h.state)")
+    }
+
+    @Test("H01: an image typed on a new line below a block that is open through Edit keeps its text",
+          arguments: ["", "\n\nAfter"])
+    func imageBelowEditSession(rest: String) throws {
+        let code = "```\nq\n```"
+        let h = try HardeningEditor(code + rest, caret: 0)
+        h.coordinator.beginBlockEditing(NSRange(location: 0, length: 9))
+        h.view.setSelectedRange(NSRange(location: 9, length: 0))
+        h.command(#selector(NSResponder.insertNewline(_:)))
+        h.type("see ![alt](pic.png) done")
+        #expect(h.source == code + "\nsee ![alt](pic.png) done" + rest, "\(h.state)")
+    }
+
+    @Test("H01: a fence typed above a block that is open through Edit keeps the caret in place")
+    func fenceAboveEditSession() throws {
+        let h = try HardeningEditor("\n\n```\nq\n```\n", caret: 0)
+        h.coordinator.beginBlockEditing(NSRange(location: 2, length: 9))
+        h.view.setSelectedRange(NSRange(location: 0, length: 0))
+        h.type("```js")
+        #expect(h.source == "```js\n\n```\nq\n```\n", "\(h.state)")
+        #expect(h.coordinator.sourceSelection == NSRange(location: 5, length: 0), "\(h.state)")
+    }
+
     @Test("H01: Undo and Redo of each step of a typed fence")
     func undoRedoStepsOfTypedFence() throws {
         let h = try HardeningEditor("Intro\n\n\n\nAfter", caret: 7)

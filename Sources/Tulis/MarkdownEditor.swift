@@ -94,6 +94,8 @@ struct MarkdownEditor: NSViewRepresentable {
         /// Current range of a table cell session's table, shared with its single undo step.
         final class SessionRange {
             var range: NSRange
+            /// Changes after the first one, which the document counts separately although they share one Undo step.
+            var extraChanges = 0
             init(_ range: NSRange) { self.range = range }
         }
         var liveCellUndoRange: SessionRange?
@@ -102,6 +104,8 @@ struct MarkdownEditor: NSViewRepresentable {
             var range: NSRange
             var caret: Int
             var endsInWhitespace: Bool
+            /// See `SessionRange.extraChanges`.
+            var extraChanges = 0
             init(range: NSRange, caret: Int, endsInWhitespace: Bool) {
                 self.range = range
                 self.caret = caret
@@ -113,7 +117,7 @@ struct MarkdownEditor: NSViewRepresentable {
         enum CommitUndo {
             case sourceDiff
             case typingStart(TypingStep, original: String, replacementLength: Int)
-            case typingExtend(replacementLength: Int)
+            case typingExtend(TypingStep, replacementLength: Int)
         }
 
         /// Shows modal alerts; replaceable so tests never block on a real modal.
