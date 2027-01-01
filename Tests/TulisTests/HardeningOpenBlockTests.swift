@@ -163,6 +163,24 @@ struct HardeningOpenBlockTests {
         #expect(h.source == source + "\n- ", "\(h.state)")
     }
 
+    @Test("H01: a block typed while another one is open through Edit stays open",
+          arguments: [("see ![alt](pic.png) done", 0, "see ![alt](pic.png) done"),
+                      ("```\nf(x)\n```", 1, "```\nf(x)\n``"),
+                      ("| A | B |\n| --- | --- |\n| 1 | 2 |", 2, "| A | B |\n| --- | --- |\n| 1 | 2")])
+    func blockTypedDuringEditSession(typed: String, backspaces: Int, expected: String) throws {
+        let start = "```\nq\n```\n\n"
+        let h = try HardeningEditor(start, caret: 11)
+        h.coordinator.beginBlockEditing(NSRange(location: 0, length: 9))
+        try #require(h.view.string == start, "\(h.state)")
+        h.view.setSelectedRange(NSRange(location: 11, length: 0))
+        for key in typed {
+            if key == "\n" { h.command(#selector(NSResponder.insertNewline(_:))) } else { h.type(String(key)) }
+        }
+        #expect(h.source == start + typed, "\(h.state)")
+        for _ in 0..<backspaces { h.command(#selector(NSResponder.deleteBackward(_:))) }
+        #expect(h.source == start + expected, "\(h.state)")
+    }
+
     @Test("H01: Undo and Redo of each step of a typed fence")
     func undoRedoStepsOfTypedFence() throws {
         let h = try HardeningEditor("Intro\n\n\n\nAfter", caret: 7)
