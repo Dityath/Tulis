@@ -358,9 +358,12 @@ struct MarkdownEditor: NSViewRepresentable {
                 return projection.sourceRange(forDisplayRange: displayRange, affinity: .trailing)
                     ?? NSRange(location: 0, length: 0)
             }
-            let start = projection.sourceRange(forDisplayRange: NSRange(location: displayRange.location, length: 0), affinity: .leading)?.location
+            let mapped = projection.sourceRange(forSelection: displayRange)
+            let start = mapped?.location
+                ?? projection.sourceRange(forDisplayRange: NSRange(location: displayRange.location, length: 0), affinity: .leading)?.location
                 ?? displayRange.location
-            let end = projection.sourceRange(forDisplayRange: NSRange(location: NSMaxRange(displayRange), length: 0), affinity: .trailing).map(NSMaxRange)
+            let end = mapped.map(NSMaxRange)
+                ?? projection.sourceRange(forDisplayRange: NSRange(location: NSMaxRange(displayRange), length: 0), affinity: .trailing).map(NSMaxRange)
                 ?? NSMaxRange(displayRange)
             let sourceLength = (source as NSString).length
             let boundedStart = min(max(0, start), sourceLength)
