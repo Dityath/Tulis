@@ -179,12 +179,13 @@ extension HardeningClosedFenceTests {
         let smallSource = source(500), largeSource = source(2000)
         let small = MarkdownAnalysis(source: smallSource), large = MarkdownAnalysis(source: largeSource)
         let selection = NSRange(location: 0, length: 0)
+        // Other tests run at the same time, so only the fastest run says something about the cost.
         func milliseconds(_ analysis: MarkdownAnalysis) -> Double {
-            _ = MarkdownProjection(analysis: analysis, selection: selection, explicitBlockEditing: true)
-            let start = DispatchTime.now().uptimeNanoseconds
-            for _ in 0..<3 { _ = MarkdownProjection(analysis: analysis, selection: selection, explicitBlockEditing: true) }
-            let end = DispatchTime.now().uptimeNanoseconds
-            return Double(end - start) / 3_000_000
+            (0..<8).map { _ in
+                let start = DispatchTime.now().uptimeNanoseconds
+                _ = MarkdownProjection(analysis: analysis, selection: selection, explicitBlockEditing: true)
+                return Double(DispatchTime.now().uptimeNanoseconds - start) / 1_000_000
+            }.min() ?? 0
         }
         let smallTime = max(milliseconds(small), 0.001)
         let largeTime = milliseconds(large)
@@ -253,5 +254,12 @@ extension HardeningClosedFenceTests {
         #expect(NSMaxRange(block.range) <= (source as NSString).range(of: "foo").location)
         let projection = MarkdownProjection(analysis: analysis, selection: NSRange(location: 0, length: 0), explicitBlockEditing: true)
         #expect(projection.string.contains("foo"))
+    }
+
+    @Test("indented code is recognised when the parser sees a changed opening line", arguments: [
+        "    ```hello\\\n    x\n\nend", "    ~~~hello\\\r\n    x\r\n\r\nend", "    ```a\0b\n    x\n\nend",
+    ])
+    func indentedCodeWithReplacedCharacters(source: String) {
+        #expect(MarkdownAnalysis(source: source).codeBlocks.map(\.isClosed) == [true])
     }
 }

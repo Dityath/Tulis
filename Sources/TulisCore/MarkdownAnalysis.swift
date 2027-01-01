@@ -119,8 +119,8 @@ public struct MarkdownAnalysis: Sendable {
             let openingEnd = min(markdownLineEnd(from: range.location, in: ns), NSMaxRange(range))
             let openingText = ns.substring(with: NSRange(location: range.location, length: openingEnd - range.location))
                 .trimmingCharacters(in: CharacterSet(charactersIn: "\r\n"))
-            // An indented block contains its opening line. A fenced block can only repeat it if it has a language.
-            let isFenced = ["`", "~"].contains(openingText.prefix(1)) && (entry.language != nil || entry.firstLine != openingText)
+            let isFenced = ["`", "~"].contains(openingText.prefix(1))
+                && !isIndentedCode(language: entry.language, code: entry.firstLine + "\n", openingText: openingText)
             let nextLocation = index + 1 < codeEntries.count ? codeEntries[index + 1].range.location : nil
             let isClosed = codeBlockIsClosed(range, isFenced: isFenced, codeLineBreaks: entry.lineBreaks,
                                              nextBlockLocation: nextLocation, source: ns)
