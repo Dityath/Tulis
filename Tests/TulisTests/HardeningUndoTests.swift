@@ -272,6 +272,15 @@ struct HardeningUndoTests {
         #expect(h.undoStates() == ["alpha (x) gamma", "alpha (beta) gamma", "alpha beta gamma"])
     }
 
+    @Test("H16: typing the same character over wrapped text ends the step")
+    func retypingWrappedTextIsANewStep() throws {
+        let h = try HardeningEditor.keyboard("a")
+        h.event { h.view.setSelectedRange(NSRange(location: 0, length: 1)) }
+        h.press("(ab")
+        try #require(h.source == "(ab)", "\(h.state)")
+        #expect(h.undoStates() == ["(ab)", "(a)", "a"])
+    }
+
     @Test("H16: typing in an open code block undoes per word")
     func codeBlockTypingUndoesPerWord() throws {
         let start = "```\nx\n```\n\nend"

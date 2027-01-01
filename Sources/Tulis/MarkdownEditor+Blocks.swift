@@ -225,6 +225,7 @@ extension MarkdownEditor.Coordinator {
     }
 
     func beginBlockEditing(_ range: NSRange) {
+        typingStep = nil
         guard !isMarkedTextActive, range.location >= 0, NSMaxRange(range) <= source.utf16.count else { return }
         textView?.finishTableCellEditing()
         editingBlockRange = range
@@ -236,6 +237,7 @@ extension MarkdownEditor.Coordinator {
     }
 
     func finishBlockEditing() {
+        typingStep = nil
         textView?.finishTableCellEditing()
         guard !isMarkedTextActive, let range = editingBlockRange else { return }
         let selection = sourceSelection

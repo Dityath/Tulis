@@ -14,9 +14,12 @@ extension MarkdownEditor.Coordinator {
         }
         guard let result = transaction.apply(to: source) else { return }
         if result.source == source {
-            if typingCharacter != nil, let step = typingStep {
-                step.caret = result.selection.location
-                step.endsInWhitespace = false
+            if transaction.edits.isEmpty {
+                typingStep?.caret = result.selection.location
+                typingStep?.endsInWhitespace = false
+            } else {
+                // The key replaced a selection with the same text, which is not a continuation of the word before it.
+                typingStep = nil
             }
             if automaticBlock != nil {
                 if openBlock {
