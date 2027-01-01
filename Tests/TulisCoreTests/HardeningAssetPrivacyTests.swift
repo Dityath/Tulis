@@ -32,7 +32,7 @@ private enum PhotoFixture {
     <?xpacket begin="" id="W5M0MpCehiHzreSzNTczkc9d"?><x:xmpmeta xmlns:x="adobe:ns:meta/"><rdf:RDF \
     xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#"><rdf:Description rdf:about="" \
     xmlns:exif="http://ns.adobe.com/exif/1.0/" exif:GPSLatitude="48,51.504N" exif:GPSLongitude="2,17.67E" \
-    exif:GPSAltitude="35/1"/></rdf:RDF></x:xmpmeta><?xpacket end="w"?>
+    exif:GPSAltitude="35/1" xmlns:xmp="http://ns.adobe.com/xap/1.0/" xmp:Rating="4"/></rdf:RDF></x:xmpmeta><?xpacket end="w"?>
     """
 
     /// Distinct pixels in Display P3, so a dropped colour profile or a rotation changes the decoded result.
@@ -113,6 +113,12 @@ private func xmpPackets(in data: Data) -> [String] {
         searchStart = close.upperBound
     }
     return packets
+}
+
+private func xmpRating(in data: Data) -> String? {
+    guard let source = CGImageSourceCreateWithData(data as CFData, nil),
+          let metadata = CGImageSourceCopyMetadataAtIndex(source, 0, nil) else { return nil }
+    return CGImageMetadataCopyStringValueWithPath(metadata, nil, "xmp:Rating" as CFString) as String?
 }
 
 private struct ImageFacts: CustomStringConvertible {
@@ -198,10 +204,38 @@ struct HardeningAssetPrivacyTests {
         let workspace = try PhotoImport()
         defer { workspace.remove() }
         let original = try PhotoFixture.photo(.jpeg, withLocation: true)
+        try #require(xmpRating(in: original) == "4", "ImageIO does not read the fixture's XMP")
         let saved = try workspace.importPhoto(original, fileExtension: "jpg", through: entry)
+        // Dropping all XMP would also lose ratings and captions.
+        #expect(xmpRating(in: saved) == "4")
         let packets = xmpPackets(in: saved)
         withKnownIssue("H15") {
             #expect(packets.allSatisfy { !$0.contains("GPS") }, "XMP: \(packets)")
+        }
+    }
+
+    @Test("H15: a location stored only in XMP is removed", arguments: PhotoImportEntry.allCases)
+    func importedJPEGLosesAnXMPOnlyLocation(entry: PhotoImportEntry) throws {
+        let workspace = try PhotoImport()
+        defer { workspace.remove() }
+        let original = try PhotoFixture.insertingXMP(PhotoFixture.xmpWithLocation, into: PhotoFixture.photo(.jpeg, withLocation: false))
+        try #require(xmpPackets(in: original).contains { $0.contains("GPSLatitude") })
+        let saved = try workspace.importPhoto(original, fileExtension: "jpg", through: entry)
+        #expect(try ImageFacts(saved).pixels == ImageFacts(original).pixels)
+        let packets = xmpPackets(in: saved)
+        withKnownIssue("H15") {
+            #expect(packets.allSatisfy { !$0.contains("GPS") }, "XMP: \(packets)")
+        }
+    }
+
+    @Test("H15: the location is removed when the file extension is wrong", arguments: PhotoImportEntry.allCases)
+    func mislabelledPhotoLosesItsLocation(entry: PhotoImportEntry) throws {
+        let workspace = try PhotoImport()
+        defer { workspace.remove() }
+        let original = try PhotoFixture.photo(.jpeg, withLocation: true)
+        let saved = try ImageFacts(try workspace.importPhoto(original, fileExtension: "heic", through: entry))
+        withKnownIssue("H15") {
+            #expect(saved.gps == nil, "saved: \(saved)")
         }
     }
 

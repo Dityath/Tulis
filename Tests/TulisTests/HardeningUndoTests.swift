@@ -12,13 +12,6 @@ private extension HardeningEditor {
         return editor
     }
 
-    /// Each key press arrives in its own event-loop turn, and that turn is what closes an undo group in the app.
-    /// Opening a group by hand would leave an empty undo step behind whenever a press registers nothing.
-    func event(_ body: () throws -> Void) rethrows {
-        try body()
-        RunLoop.main.run(mode: .default, before: .distantPast)
-    }
-
     func press(_ text: String) {
         for character in text { event { type(String(character)) } }
     }
@@ -49,7 +42,7 @@ private extension HardeningEditor {
 
 /// Something other than typing that happens between two bursts of typing in the same word.
 enum TypingInterruption: String, CaseIterable, Sendable {
-    case enter, backspace, paste, heading, checkbox, undo, redo
+    case enter, backspace, paste, heading, checkbox, undo, redo, caretRoundTrip, drop, replaceAll, composition
 }
 
 /// Edits that already form exactly one undo step and must stay that way.
@@ -198,6 +191,31 @@ struct HardeningUndoTests {
             h.undoManager.undo()
             h.undoManager.redo()
             afterInterruption = "ab"
+        case .caretRoundTrip:
+            h.press("ab")
+            h.moveCaret(to: 0)
+            h.moveCaret(to: 2)
+            afterInterruption = "ab"
+        case .drop:
+            h.press("ab")
+            h.event { _ = h.view.shouldChangeText(in: NSRange(location: 2, length: 0), replacementString: "XY") }
+            afterInterruption = "abXY"
+        case .replaceAll:
+            h.press("ab")
+            h.event {
+                h.coordinator.beginFindReplacement()
+                h.view.textStorage?.replaceCharacters(in: NSRange(location: 0, length: 1), with: "x")
+                h.view.setSelectedRange(NSRange(location: 2, length: 0))
+                h.coordinator.endFindReplacement()
+            }
+            afterInterruption = "xb"
+        case .composition:
+            h.press("ab")
+            h.event {
+                h.view.setMarkedText("日本", selectedRange: NSRange(location: 2, length: 0), replacementRange: HardeningEditor.noReplacement)
+                h.view.unmarkText()
+            }
+            afterInterruption = "ab日本"
         }
         try #require(h.source == afterInterruption, "\(interruption): \(h.state)")
         h.press("cd")
@@ -210,6 +228,98 @@ struct HardeningUndoTests {
             #expect(afterOneUndo == afterInterruption, "\(interruption)")
         }
         #expect(h.undoStates().last == start, "\(interruption)")
+    }
+
+    @Test("H16: typing after the file changed outside the app undoes back to the new text")
+    func typingAfterAnExternalChangeIsANewStep() throws {
+        let h = try HardeningEditor.keyboard()
+        h.press("ab")
+        h.event {
+            h.box.value = "abZ"
+            h.coordinator.synchronize(source: "abZ", documentURL: nil)
+        }
+        try #require(h.coordinator.sourceSelection == NSRange(location: 2, length: 0), "\(h.state)")
+        h.press("cd")
+        try #require(h.source == "abcdZ", "\(h.state)")
+        let states = h.undoStates()
+        #expect(states.last == "abZ")
+        withKnownIssue("H16") {
+            #expect(states == ["abcdZ", "abZ"])
+        }
+    }
+
+    // NSDocument counts undo registrations to know about unsaved changes, so a step must not grow across a save.
+    @Test("H16: typing after a save is a new step and marks the document as edited")
+    func typingAfterASaveIsANewStep() throws {
+        let h = try HardeningEditor.keyboard()
+        let document = NSDocument()
+        let controller = NSWindowController(window: h.window)
+        document.addWindowController(controller)
+        defer { document.removeWindowController(controller) }
+        try #require(h.undoManager === document.undoManager, "the editor does not use the document's undo manager")
+        h.press("ab")
+        try #require(document.isDocumentEdited)
+        document.updateChangeCount(.changeCleared)
+        h.press("c")
+        #expect(document.isDocumentEdited)
+        h.press("d")
+        let states = h.undoStates()
+        withKnownIssue("H16") {
+            #expect(states == ["abcd", "ab", ""])
+        }
+    }
+
+    @Test("H16: auto-paired characters belong to the word they are typed in",
+          arguments: [("(a) b", "(a) "), ("**bold** x", "**bold** ")])
+    func autoPairsUndoPerWord(typed: String, firstWord: String) throws {
+        let h = try HardeningEditor.keyboard()
+        h.press(typed)
+        try #require(h.source == typed, "\(h.state)")
+        let undone = h.undoStates()
+        withKnownIssue("H16") {
+            #expect(undone == [typed, firstWord, ""])
+        }
+        let redone = h.redoStates()
+        withKnownIssue("H16") {
+            #expect(redone == ["", firstWord, typed])
+        }
+    }
+
+    @Test("H16: typing over text that a bracket just wrapped is a new step")
+    func typingAfterWrappingASelection() throws {
+        let h = try HardeningEditor.keyboard("alpha beta gamma")
+        try h.event { try h.select(displayed: "beta") }
+        h.press("(x")
+        try #require(h.source == "alpha (x) gamma", "\(h.state)")
+        #expect(h.undoStates() == ["alpha (x) gamma", "alpha (beta) gamma", "alpha beta gamma"])
+    }
+
+    @Test("H16: typing in an open code block undoes per word")
+    func codeBlockTypingUndoesPerWord() throws {
+        let start = "```\nx\n```\n\nend"
+        let h = try HardeningEditor.keyboard(start, caret: 14)
+        h.event { h.coordinator.beginBlockEditing(NSRange(location: 0, length: 9)) }
+        h.moveCaret(to: 5)
+        h.press("a b")
+        try #require(h.source == "```\nxa b\n```\n\nend", "\(h.state)")
+        let states = h.undoStates()
+        withKnownIssue("H16") {
+            #expect(states == ["```\nxa b\n```\n\nend", "```\nxa \n```\n\nend", start])
+        }
+    }
+
+    // Dictation and text services insert several characters at once.
+    @Test("H16: text inserted in one call is its own step")
+    func multiCharacterInsertionIsItsOwnStep() throws {
+        let h = try HardeningEditor.keyboard()
+        h.press("ab")
+        h.event { h.insert(" brave new") }
+        h.press("cd")
+        try #require(h.source == "ab brave newcd", "\(h.state)")
+        let states = h.undoStates()
+        withKnownIssue("H16") {
+            #expect(states == ["ab brave newcd", "ab brave new", "ab", ""])
+        }
     }
 
     @Test("H16: a table cell session after typing is its own step, and the typing before it is one step")
