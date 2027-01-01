@@ -285,10 +285,8 @@ struct HardeningRandomEditingTests {
     /// Issues that this test detects and whose fix has not landed yet. The other families always take part: their bugs
     /// keep source, screen and history consistent, so only the dedicated tests can see them.
     nonisolated static let openIssues: [HardeningRandomIssue] = [
-        .h01TypedBlocks, .h02AttributeCommands, .h03OutsideEditDuringCell, .h04ForwardDelete, .h07Composition,
+        .h01TypedBlocks, .h02AttributeCommands, .h03OutsideEditDuringCell, .h04ForwardDelete,
     ]
-    /// Undo after a composition raises an exception that would end the whole test run (H07b), so H07 joins only once it is fixed.
-    nonisolated static let openIssuesToConfirm = openIssues.filter { $0 != .h07Composition }
     nonisolated static let seeds: [UInt64] = [1, 2027, 0x7475_6C69_73]
     static let operationCount = 300
 
@@ -306,7 +304,7 @@ struct HardeningRandomEditingTests {
         #expect(problem == nil)
     }
 
-    @Test("Random editing that includes an open issue still finds it", arguments: openIssuesToConfirm)
+    @Test("Random editing that includes an open issue still finds it", arguments: openIssues)
     func randomEditingFindsOpenIssue(_ issue: HardeningRandomIssue) throws {
         let fixed = Set(HardeningRandomIssue.allCases).subtracting(Self.openIssues)
         var problem: String?
