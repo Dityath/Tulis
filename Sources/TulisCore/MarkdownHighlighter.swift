@@ -1,5 +1,6 @@
 import Foundation
 import Markdown
+import Dispatch
 
 /// A styled region of Markdown source, in UTF-16 offsets (ready for NSTextStorage).
 public struct MarkdownSpan: Equatable, Sendable {
@@ -28,8 +29,9 @@ public struct MarkdownSpan: Equatable, Sendable {
 public enum MarkdownHighlighter {
     /// Parses `text` and returns spans ordered parent-before-child, so later spans refine earlier ones.
     public static func spans(in text: String) -> [MarkdownSpan] {
-        let document = Document(parsing: text)
-        return spans(in: document, locator: SourceLocator(text: text), source: text as NSString)
+        withMarkdownDocument(source: text) { document, locator in
+            spans(in: document, locator: locator, source: text as NSString)
+        }
     }
 
     /// Collects spans from an already parsed document. Lets callers that also walk
@@ -41,13 +43,116 @@ public enum MarkdownHighlighter {
     }
 }
 
+/// The parser reports inline columns on later lines of a block as if each line began at the block's first column.
+private struct ContinuationCollector: MarkupWalker {
+    var quoteDepth = 0
+    var blocks: [(range: SourceRange, quoteDepth: Int)] = []
+
+    mutating func visitBlockQuote(_ blockQuote: BlockQuote) {
+        quoteDepth += 1
+        descendInto(blockQuote)
+        quoteDepth -= 1
+    }
+
+    mutating func add(_ markup: Markup) {
+        guard let range = markup.range, range.upperBound.line > range.lowerBound.line else { return }
+        blocks.append((range, quoteDepth))
+    }
+
+    mutating func visitParagraph(_ paragraph: Paragraph) { add(paragraph) }
+    mutating func visitHeading(_ heading: Heading) { add(heading) }
+}
+
+/// Same UTF-16 length as the source, without the input the parser renumbers or overflows on.
+func parseableText(_ source: String) -> String {
+    let maxQuoteDepth = 100
+    var units = Array(source.utf16)
+    var changed = false
+    var inPrefix = true
+    var quoteDepth = 0
+    for index in units.indices {
+        switch units[index] {
+        case 0x0A:
+            inPrefix = true
+            quoteDepth = 0
+        case 0x0D:
+            inPrefix = true
+            quoteDepth = 0
+            if index + 1 == units.count || units[index + 1] != 0x0A {
+                units[index] = 0x0A
+                changed = true
+            }
+        case 0x00:
+            units[index] = 0xFFFD
+            changed = true
+            inPrefix = false
+        case 0x3E where inPrefix:
+            quoteDepth += 1
+            if quoteDepth > maxQuoteDepth {
+                units[index] = 0x78
+                changed = true
+            }
+        case 0x20, 0x09:
+            break
+        default:
+            inPrefix = false
+        }
+    }
+    return changed ? String(decoding: units, as: UTF16.self) : source
+}
+
+private func needsLargeStack(_ source: String) -> Bool {
+    var nestingCharacters = 0
+    for byte in source.utf8 {
+        switch byte {
+        case 0x2A, 0x5F, 0x7E, 0x5B, 0x5D, 0x28, 0x29, 0x21, 0x3C, 0x3E, 0x2D, 0x2B, 0x23, 0x60, 0x7C, 0x5C:
+            nestingCharacters += 1
+            if nestingCharacters > 2000 { return true }
+        default:
+            break
+        }
+    }
+    return false
+}
+
+private final class LargeStackResult<T>: @unchecked Sendable {
+    var value: T?
+}
+
+private func runOnLargeStack<T: Sendable>(_ body: @escaping @Sendable () -> T) -> T {
+    let result = LargeStackResult<T>()
+    let semaphore = DispatchSemaphore(value: 0)
+    let thread = Thread {
+        result.value = body()
+        // Signal only after the closure has released the parsed tree on this thread.
+        semaphore.signal()
+    }
+    thread.stackSize = 512 * 1024 * 1024
+    // The main thread waits for this one while the user types, and a semaphore does not pass its priority on.
+    thread.qualityOfService = .userInteractive
+    thread.start()
+    semaphore.wait()
+    return result.value!
+}
+
+func withMarkdownDocument<T: Sendable>(source: String, _ body: @escaping @Sendable (Document, SourceLocator) -> T) -> T {
+    let work: @Sendable () -> T = {
+        let parseText = parseableText(source)
+        let document = Document(parsing: parseText)
+        let locator = SourceLocator(text: parseText, document: document)
+        return body(document, locator)
+    }
+    return needsLargeStack(source) ? runOnLargeStack(work) : work()
+}
+
 /// Converts swift-markdown's (line, UTF-8 column) locations into UTF-16 offsets.
 struct SourceLocator {
     private let text: String
     private var lineStarts: [String.Index] = []
     private var lineStartOffsets: [Int] = []
+    private var inlineShift: [Int: Int] = [:]
 
-    init(text: String) {
+    init(text: String, document: Document) {
         self.text = text
         lineStarts.append(text.startIndex)
         lineStartOffsets.append(0)
@@ -61,6 +166,33 @@ struct SourceLocator {
                 lineStartOffsets.append(utf16Offset)
             }
         }
+        var collector = ContinuationCollector()
+        collector.visit(document)
+        for block in collector.blocks {
+            let blockColumn = block.range.lowerBound.column
+            for line in (block.range.lowerBound.line + 1)..<(block.range.upperBound.line + 1) {
+                guard lineStarts.indices.contains(line - 1) else { continue }
+                inlineShift[line] = firstTextColumn(line: line, quoteDepth: block.quoteDepth) - blockColumn
+            }
+        }
+    }
+
+    private func firstTextColumn(line: Int, quoteDepth: Int) -> Int {
+        let bytes = text.utf8
+        var index = lineStarts[line - 1]
+        var column = 1
+        var quotes = quoteDepth
+        while index < bytes.endIndex {
+            let byte = bytes[index]
+            if byte == 0x3E && quotes > 0 {
+                quotes -= 1
+            } else if byte != 0x20 && byte != 0x09 {
+                break
+            }
+            index = bytes.index(after: index)
+            column += 1
+        }
+        return column
     }
 
     func offset(of location: SourceLocation) -> Int? {
@@ -69,6 +201,17 @@ struct SourceLocator {
         let start = lineStarts[line]
         let index = text.utf8.index(start, offsetBy: location.column - 1, limitedBy: text.endIndex) ?? text.endIndex
         return lineStartOffsets[line] + text.utf16.distance(from: start, to: index)
+    }
+
+    func inlineOffset(of location: SourceLocation) -> Int? {
+        let column = max(1, location.column + (inlineShift[location.line] ?? 0))
+        return offset(of: SourceLocation(line: location.line, column: column, source: nil))
+    }
+
+    func inlineRange(of sourceRange: SourceRange) -> NSRange? {
+        guard let lower = inlineOffset(of: sourceRange.lowerBound),
+              let upper = inlineOffset(of: sourceRange.upperBound) else { return nil }
+        return NSRange(location: lower, length: max(0, upper - lower))
     }
 
     func range(of sourceRange: SourceRange) -> NSRange? {
@@ -81,6 +224,7 @@ struct SourceLocator {
 private struct SpanCollector: MarkupWalker {
     let locator: SourceLocator
     let source: NSString
+    var quoteDepth = 0
     var spans: [MarkdownSpan] = []
 
     mutating func visitHeading(_ heading: Heading) {
@@ -142,7 +286,7 @@ private struct SpanCollector: MarkupWalker {
         if let range = add(.link, link), character(at: range.location) == "[" {
             marker(range.location, 1)
             if let lastChild = link.children.compactMap(\.range).last,
-               let textEnd = locator.offset(of: lastChild.upperBound) {
+               let textEnd = locator.inlineOffset(of: lastChild.upperBound) {
                 marker(textEnd, NSMaxRange(range) - textEnd)
             }
         }
@@ -150,20 +294,53 @@ private struct SpanCollector: MarkupWalker {
     }
 
     mutating func visitBlockQuote(_ blockQuote: BlockQuote) {
-        if let range = add(.blockQuote, blockQuote) {
-            var lineRanges: [NSRange] = []
-            source.enumerateSubstrings(in: range, options: [.byLines, .substringNotRequired]) { _, lineRange, _, _ in
-                lineRanges.append(lineRange)
-            }
-            for lineRange in lineRanges {
-                var index = lineRange.location
-                while character(at: index) == " " { index += 1 }
-                guard character(at: index) == ">" else { continue }
-                let hasSpace = character(at: index + 1) == " "
-                marker(lineRange.location, index - lineRange.location + 1 + (hasSpace ? 1 : 0))
+        if let range = add(.blockQuote, blockQuote), range.length > 0 {
+            let end = NSMaxRange(range)
+            var lineStart = source.lineRange(for: NSRange(location: range.location, length: 0)).location
+            var firstLine = true
+            while lineStart < end {
+                let lineRange = source.lineRange(for: NSRange(location: lineStart, length: 0))
+                hideQuoteMarker(onLine: lineStart, end: NSMaxRange(lineRange), blockRange: range, firstLine: firstLine)
+                let next = NSMaxRange(lineRange)
+                if next <= lineStart { break }
+                lineStart = next
+                firstLine = false
             }
         }
+        quoteDepth += 1
         descendInto(blockQuote)
+        quoteDepth -= 1
+    }
+
+    private mutating func hideQuoteMarker(onLine lineStart: Int, end: Int, blockRange: NSRange, firstLine: Bool) {
+        guard let cursor = cursorAfterAncestors(from: lineStart, end: end) else { return }
+        var start = cursor
+        var markerOffset = cursor
+        while markerOffset < end, isSpace(character(at: markerOffset)) { markerOffset += 1 }
+        if markerOffset >= end || character(at: markerOffset) != ">" {
+            guard firstLine, blockRange.location >= lineStart, blockRange.location < end,
+                  character(at: blockRange.location) == ">" else { return }
+            start = blockRange.location
+            markerOffset = blockRange.location
+        }
+        let hasSpace = isSpace(character(at: markerOffset + 1))
+        marker(start, markerOffset - start + 1 + (hasSpace ? 1 : 0))
+    }
+
+    private func cursorAfterAncestors(from lineStart: Int, end: Int) -> Int? {
+        var cursor = lineStart
+        for _ in 0..<quoteDepth {
+            var next = cursor
+            while next < end, isSpace(character(at: next)) { next += 1 }
+            guard next < end, character(at: next) == ">" else { return nil }
+            cursor = next + 1
+            if cursor < end, isSpace(character(at: cursor)) { cursor += 1 }
+        }
+        return cursor
+    }
+
+    private func isSpace(_ character: Character?) -> Bool {
+        character == " " || character == "\t"
     }
 
     mutating func visitThematicBreak(_ thematicBreak: ThematicBreak) {
@@ -174,7 +351,9 @@ private struct SpanCollector: MarkupWalker {
 
     @discardableResult
     private mutating func add(_ kind: MarkdownSpan.Kind, _ markup: Markup) -> NSRange? {
-        guard let sourceRange = markup.range, let range = locator.range(of: sourceRange) else { return nil }
+        guard let sourceRange = markup.range,
+              let range = markup is InlineMarkup ? locator.inlineRange(of: sourceRange) : locator.range(of: sourceRange)
+        else { return nil }
         spans.append(MarkdownSpan(kind: kind, range: range))
         return range
     }
