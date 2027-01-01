@@ -177,7 +177,11 @@ public struct MarkdownAnalysis: Sendable {
             return MarkdownCodeBlock(range: range, contentRange: codeContentRange(range, source: ns), language: entry.language)
         }
         let imgs = data.imageEntries.compactMap { entry -> MarkdownImage? in
-            guard let range = entry.range, let destination = entry.destination else { return nil }
+            guard let range = entry.range, let destination = entry.destination,
+                  range.location >= 0, NSMaxRange(range) >= range.location + 2, NSMaxRange(range) <= ns.length else { return nil }
+            guard ns.character(at: range.location) == 0x21, ns.character(at: range.location + 1) == 0x5B else { return nil }
+            let last = ns.character(at: NSMaxRange(range) - 1)
+            guard last == 0x29 || last == 0x5D else { return nil }
             return MarkdownImage(range: range, destination: destination, alt: entry.alt)
         }
         let tables = data.tableRanges.compactMap { $0.range }.map { MarkdownTableInfo(range: $0) }
