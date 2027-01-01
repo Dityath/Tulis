@@ -183,9 +183,7 @@ struct HardeningRelatedEditorTests {
         let h = try HardeningEditor("**bold** text\n\nelsewhere", caret: 15)
         try h.select(displayed: " text")
         h.insert("!")
-        withKnownIssue("H04") {
-            #expect(h.source == "**bold**!\n\nelsewhere", "\(h.state)")
-        }
+        #expect(h.source == "**bold**!\n\nelsewhere", "\(h.state)")
     }
 
     @Test("H04: Backspace on a selected line break above a heading keeps the heading marker")
@@ -193,9 +191,7 @@ struct HardeningRelatedEditorTests {
         let h = try HardeningEditor("Intro\n\n## Heading")
         h.view.setSelectedRange(NSRange(location: 6, length: 1))
         h.command(#selector(NSResponder.deleteBackward(_:)))
-        withKnownIssue("H04") {
-            #expect(h.source == "Intro\n## Heading", "\(h.state)")
-        }
+        #expect(h.source == "Intro\n## Heading", "\(h.state)")
     }
 
     @Test("H04: forward delete removes a whole emoji")

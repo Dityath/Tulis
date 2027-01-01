@@ -256,6 +256,346 @@ public struct MarkdownProjection: Sendable {
         return NSRange(location: start, length: max(0, finish - start))
     }
 
+    /// Maps a nonempty display selection to source. Hidden syntax at either edge is
+    /// added only when the whole construct it delimits is selected; syntax strictly
+    /// inside the selection is retained.
+    public func sourceRange(forSelection displayRange: NSRange) -> NSRange? {
+        let displayLength = (string as NSString).length
+        guard displayRange.length > 0, displayRange.location >= 0, displayRange.location <= displayLength,
+            displayRange.length <= displayLength - displayRange.location
+        else { return nil }
+        guard let narrow = narrowSelectionSourceRange(displayRange) else { return nil }
+        if displayRange.location == 0 && NSMaxRange(displayRange) == displayLength {
+            return NSRange(location: 0, length: (analysis.source as NSString).length)
+        }
+        let hiddenSegments = mergedIntervals(segments.filter { $0.kind == .hidden }.map(\.sourceRange))
+        let markers = selectionConstructs()
+        let sourceLength = (analysis.source as NSString).length
+        func isActive(_ construct: SelectionConstruct) -> Bool {
+            overlapsAny(construct.opening, in: hiddenSegments)
+                || overlapsAny(construct.rawOpening, in: hiddenSegments)
+                || construct.closing.map { overlapsAny($0, in: hiddenSegments) } ?? false
+                || overlapsAny(construct.rawClosing, in: hiddenSegments)
+        }
+        let active = markers.constructs.map(isActive)
+
+        struct Candidate {
+            let range: NSRange
+            let construct: Int?
+        }
+        var left: [Int: [Candidate]] = [:]
+        var right: [Int: [Candidate]] = [:]
+        func add(_ range: NSRange, _ construct: Int?) {
+            left[NSMaxRange(range), default: []].append(Candidate(range: range, construct: construct))
+            right[range.location, default: []].append(Candidate(range: range, construct: construct))
+        }
+        for (index, construct) in markers.constructs.enumerated() where active[index] {
+            add(construct.opening, index)
+            if let closing = construct.closing { add(closing, index) }
+        }
+        let supportedRanges = mergedIntervals(markers.supportedRanges)
+        for hidden in hiddenSegments where !overlapsAny(hidden, in: supportedRanges) && hidden.length > 0 {
+            add(hidden, nil)
+        }
+
+        var start = narrow.location
+        var finish = NSMaxRange(narrow)
+        func snapOutward() {
+            var changed = true
+            while changed {
+                changed = false
+                for (index, construct) in markers.constructs.enumerated() where active[index] {
+                    for marker in [construct.opening, construct.closing].compactMap({ $0 }) {
+                        if marker.location < start && start < NSMaxRange(marker) {
+                            start = marker.location
+                            changed = true
+                        }
+                        if marker.location < finish && finish < NSMaxRange(marker) {
+                            finish = NSMaxRange(marker)
+                            changed = true
+                        }
+                    }
+                }
+                for hidden in hiddenSegments {
+                    if hidden.location < start && start < NSMaxRange(hidden) {
+                        start = hidden.location
+                        changed = true
+                    }
+                    if hidden.location < finish && finish < NSMaxRange(hidden) {
+                        finish = NSMaxRange(hidden)
+                        changed = true
+                    }
+                }
+            }
+        }
+        snapOutward()
+        var included = Set<Int>()
+        func contentSelected(_ construct: SelectionConstruct) -> Bool {
+            start <= construct.content.location && NSMaxRange(construct.content) <= finish
+        }
+        func include(_ candidate: Candidate) -> Bool {
+            guard let index = candidate.construct, markers.constructs.indices.contains(index) else { return false }
+            let construct = markers.constructs[index]
+            guard !included.contains(index), contentSelected(construct) else { return false }
+            included.insert(index)
+            let newStart = min(start, construct.opening.location)
+            let newFinish = construct.closing.map { max(finish, NSMaxRange($0)) } ?? max(finish, NSMaxRange(construct.opening))
+            guard newStart != start || newFinish != finish else { return false }
+            start = newStart
+            finish = newFinish
+            return true
+        }
+
+        while true {
+            var progressed = false
+            while let candidate = left[start]?.filter({ $0.construct.map { !included.contains($0) } ?? true })
+                .max(by: { $0.range.location < $1.range.location })
+            {
+                guard include(candidate) else { break }
+                progressed = true
+            }
+            while let candidate = right[finish]?.filter({ $0.construct.map { !included.contains($0) } ?? true })
+                .min(by: { NSMaxRange($0.range) < NSMaxRange($1.range) })
+            {
+                guard include(candidate) else { break }
+                progressed = true
+            }
+            if !progressed { break }
+        }
+        guard start <= finish, finish <= sourceLength else { return nil }
+        return NSRange(location: start, length: finish - start)
+    }
+
+    private struct SelectionConstruct {
+        let opening: NSRange
+        let closing: NSRange?
+        let content: NSRange
+        let rawOpening: NSRange
+        let rawClosing: NSRange
+    }
+
+    private struct SelectionConstructs {
+        var constructs: [SelectionConstruct] = []
+        var supportedRanges: [NSRange] = []
+    }
+
+    private func narrowSelectionSourceRange(_ displayRange: NSRange) -> NSRange? {
+        let hits = overlappingSegments(displayRange, coordinate: .display).filter { segment in
+            if segment.kind == .hidden {
+                let position = segment.displayRange.location
+                return position > displayRange.location && position < NSMaxRange(displayRange)
+            }
+            return NSIntersectionRange(displayRange, segment.displayRange).length > 0
+        }
+        guard !hits.isEmpty else { return nil }
+        let mapped = hits.map { segment -> NSRange in
+            switch segment.kind {
+            case .hidden, .attachment: return segment.sourceRange
+            case .text where segment.sourceRange.length == segment.displayRange.length,
+                .listPrefix where segment.sourceRange.length == segment.displayRange.length:
+                let overlap = NSIntersectionRange(displayRange, segment.displayRange)
+                return NSRange(
+                    location: segment.sourceRange.location + max(0, overlap.location - segment.displayRange.location),
+                    length: overlap.length)
+            default: return segment.sourceRange
+            }
+        }
+        let start = mapped.min(by: { $0.location < $1.location })!.location
+        let finish = NSMaxRange(mapped.max(by: { NSMaxRange($0) < NSMaxRange($1) })!)
+        return NSRange(location: start, length: max(0, finish - start))
+    }
+
+    private struct DelimiterRunKey: Hashable {
+        let character: unichar
+        let start: Int
+        let end: Int
+    }
+
+    private struct RawInlineMarker {
+        let kind: MarkdownSpan.Kind
+        let range: NSRange
+        let order: Int
+        let openingWidth: Int
+        let closingWidth: Int
+        let opening: NSRange
+        let closing: NSRange
+        let character: unichar?
+    }
+
+    private func selectionConstructs() -> SelectionConstructs {
+        let source = analysis.source as NSString
+        let spans = analysis.spans
+        var result = SelectionConstructs()
+        var raw: [RawInlineMarker] = []
+        var i = 0
+        func isMarker(_ index: Int) -> Bool {
+            index < spans.count && spans[index].kind == .syntaxMarker
+        }
+        func lineContent(after marker: NSRange) -> NSRange {
+            let location = min(max(0, marker.location), max(0, source.length - 1))
+            let line = source.lineRange(for: NSRange(location: location, length: 0))
+            var end = NSMaxRange(line)
+            let lineStart = line.location
+            while end > lineStart {
+                let unit = source.character(at: end - 1)
+                if unit == 0x0A || unit == 0x0D { end -= 1 } else { break }
+            }
+            let start = min(max(NSMaxRange(marker), lineStart), max(lineStart, end))
+            return NSRange(location: start, length: max(0, end - start))
+        }
+        func addLineConstruct(_ marker: NSRange) {
+            result.supportedRanges.append(marker)
+            result.constructs.append(
+                SelectionConstruct(
+                    opening: marker, closing: nil, content: lineContent(after: marker),
+                    rawOpening: marker, rawClosing: NSRange(location: marker.location, length: 0)))
+        }
+        while i < spans.count {
+            let span = spans[i]
+            switch span.kind {
+            case .strong, .emphasis, .strikethrough, .inlineCode, .link:
+                if isMarker(i + 1), isMarker(i + 2) {
+                    let first = spans[i + 1].range
+                    let second = spans[i + 2].range
+                    result.supportedRanges.append(first)
+                    result.supportedRanges.append(second)
+                    let character: unichar? = span.kind == .link ? nil
+                        : (first.location >= 0 && first.location < source.length ? source.character(at: first.location) : nil)
+                    raw.append(
+                        RawInlineMarker(
+                            kind: span.kind, range: span.range, order: raw.count,
+                            openingWidth: first.length, closingWidth: second.length,
+                            opening: first, closing: second, character: character))
+                    i += 3
+                    continue
+                }
+            case .heading:
+                if isMarker(i + 1), spans[i + 1].range.location == span.range.location {
+                    addLineConstruct(spans[i + 1].range)
+                    i += 2
+                    continue
+                }
+            case .blockQuote:
+                var next = i + 1
+                while isMarker(next) {
+                    addLineConstruct(spans[next].range)
+                    next += 1
+                }
+                i = next
+                continue
+            default:
+                break
+            }
+            i += 1
+        }
+
+        var openingRuns: [Int: DelimiterRunKey] = [:]
+        var closingRuns: [Int: DelimiterRunKey] = [:]
+        for (index, item) in raw.enumerated() where item.kind != .link {
+            guard let character = item.character,
+                item.range.location >= 0, NSMaxRange(item.range) <= source.length, item.range.length > 0
+            else { continue }
+            let openIndex = item.range.location
+            guard openIndex < source.length, source.character(at: openIndex) == character else { continue }
+            var openStart = openIndex
+            while openStart > 0 && source.character(at: openStart - 1) == character { openStart -= 1 }
+            var openEnd = openIndex
+            while openEnd < source.length && source.character(at: openEnd) == character { openEnd += 1 }
+            let closeIndex = NSMaxRange(item.range) - 1
+            guard closeIndex >= 0, closeIndex < source.length, source.character(at: closeIndex) == character else { continue }
+            var closeStart = closeIndex
+            while closeStart > 0 && source.character(at: closeStart - 1) == character { closeStart -= 1 }
+            var closeEnd = closeIndex + 1
+            while closeEnd < source.length && source.character(at: closeEnd) == character { closeEnd += 1 }
+            guard openEnd > openStart, closeEnd > closeStart else { continue }
+            openingRuns[index] = DelimiterRunKey(character: character, start: openStart, end: openEnd)
+            closingRuns[index] = DelimiterRunKey(character: character, start: closeStart, end: closeEnd)
+        }
+
+        var openingAllocated: [Int: NSRange] = [:]
+        var closingAllocated: [Int: NSRange] = [:]
+        var openGroups: [DelimiterRunKey: [Int]] = [:]
+        for (index, key) in openingRuns { openGroups[key, default: []].append(index) }
+        for (key, indices) in openGroups {
+            let sorted = indices.sorted { lhs, rhs in
+                let l = raw[lhs], r = raw[rhs]
+                if l.range.length != r.range.length { return l.range.length > r.range.length }
+                return l.order < r.order
+            }
+            var cursor = key.start
+            for index in sorted {
+                let width = min(raw[index].openingWidth, max(0, key.end - cursor))
+                let range = NSRange(location: cursor, length: width)
+                openingAllocated[index] = range
+                cursor += width
+            }
+        }
+        var closeGroups: [DelimiterRunKey: [Int]] = [:]
+        for (index, key) in closingRuns { closeGroups[key, default: []].append(index) }
+        for (key, indices) in closeGroups {
+            let sorted = indices.sorted { lhs, rhs in
+                let l = raw[lhs], r = raw[rhs]
+                if l.range.length != r.range.length { return l.range.length < r.range.length }
+                return l.order > r.order
+            }
+            var cursor = key.start
+            for index in sorted {
+                let width = min(raw[index].closingWidth, max(0, key.end - cursor))
+                let range = NSRange(location: cursor, length: width)
+                closingAllocated[index] = range
+                cursor += width
+            }
+        }
+        for (index, item) in raw.enumerated() {
+            let opening: NSRange
+            let closing: NSRange
+            if item.kind == .link {
+                opening = item.opening
+                closing = item.closing
+            } else {
+                guard let open = openingAllocated[index], let close = closingAllocated[index] else { continue }
+                opening = open
+                closing = close
+            }
+            guard opening.length > 0, closing.length > 0, NSMaxRange(opening) <= closing.location else { continue }
+            let content = NSRange(location: NSMaxRange(opening), length: closing.location - NSMaxRange(opening))
+            result.constructs.append(
+                SelectionConstruct(
+                    opening: opening, closing: closing, content: content,
+                    rawOpening: item.opening, rawClosing: item.closing))
+        }
+        return result
+    }
+
+    private func mergedIntervals(_ ranges: [NSRange]) -> [NSRange] {
+        var merged: [NSRange] = []
+        for range in ranges.filter({ $0.length > 0 }).sorted(by: { $0.location < $1.location }) {
+            if let last = merged.last, range.location <= NSMaxRange(last) {
+                if NSMaxRange(range) > NSMaxRange(last) {
+                    merged[merged.count - 1] = NSRange(location: last.location, length: NSMaxRange(range) - last.location)
+                }
+            } else {
+                merged.append(range)
+            }
+        }
+        return merged
+    }
+
+    private func overlapsAny(_ range: NSRange, in sorted: [NSRange]) -> Bool {
+        guard range.length > 0, !sorted.isEmpty else { return false }
+        var low = 0
+        var high = sorted.count
+        while low < high {
+            let mid = (low + high) / 2
+            if NSMaxRange(sorted[mid]) <= range.location {
+                low = mid + 1
+            } else {
+                high = mid
+            }
+        }
+        return low < sorted.count && sorted[low].location < NSMaxRange(range)
+    }
+
     private func sourceCaret(forDisplayOffset offset: Int, affinity: MarkdownProjectionAffinity) -> NSRange? {
         let candidates = boundarySegments(at: offset, coordinate: .display)
         let hiddenAtBoundary = candidates.filter { $0.kind == .hidden && $0.displayRange.location == offset }
