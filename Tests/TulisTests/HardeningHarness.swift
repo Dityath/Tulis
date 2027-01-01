@@ -4,12 +4,21 @@ import Testing
 import TulisCore
 @testable import Tulis
 
-/// Stands in for the SwiftUI document that owns the Markdown text.
+/// Stands in for the SwiftUI document that owns the Markdown text. Like `FileDocumentConfiguration.document`,
+/// it registers its own Undo action, which restores the whole text, whenever the text is set.
 @MainActor
 final class HardeningSourceBox {
     var value: String
+    var undoManager: () -> UndoManager? = { nil }
     init(_ value: String) { self.value = value }
-    var binding: Binding<String> { Binding(get: { self.value }, set: { self.value = $0 }) }
+    var binding: Binding<String> { Binding(get: { self.value }, set: { self.set($0) }) }
+
+    private func set(_ newValue: String) {
+        let old = value
+        guard old != newValue else { return }
+        value = newValue
+        undoManager()?.registerUndo(withTarget: self) { $0.set(old) }
+    }
 }
 
 @MainActor
@@ -56,6 +65,8 @@ struct HardeningEditor {
         TestWindowRetainer.retain(view)
         view.textContainer?.widthTracksTextView = true
         scroll.documentView = view
+        // Asked each time, because a test can put the window into a document later.
+        box.undoManager = { [weak view] in view?.undoManager }
         view.frame = NSRect(x: 0, y: 0, width: scroll.contentSize.width, height: 480)
         view.textContainer?.containerSize = NSSize(width: scroll.contentSize.width, height: .greatestFiniteMagnitude)
         coordinator.attach(view, scrollView: scroll)
