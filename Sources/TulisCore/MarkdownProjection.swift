@@ -57,6 +57,39 @@ public struct MarkdownProjection: Sendable {
         self.renderedTableRanges = renderedTableRanges
         self.forcedRenderedTableRanges = forcedRenderedTableRanges
         let source = analysis.source as NSString
+        var unclosedCodeRanges: [NSRange] = analysis.codeBlocks.compactMap { code in
+            guard !code.isClosed else { return nil }
+            let range = code.range
+            guard range.location >= 0, range.location < source.length, NSMaxRange(range) <= source.length else { return range }
+            let lineStart = source.lineRange(for: NSRange(location: range.location, length: 0)).location
+            return NSRange(location: lineStart, length: max(0, NSMaxRange(range) - lineStart))
+        }
+        unclosedCodeRanges.sort { $0.location < $1.location }
+        var mergedUnclosed: [NSRange] = []
+        for range in unclosedCodeRanges where range.length > 0 {
+            if let last = mergedUnclosed.last, range.location <= NSMaxRange(last) {
+                if NSMaxRange(range) > NSMaxRange(last) {
+                    mergedUnclosed[mergedUnclosed.count - 1] = NSRange(location: last.location, length: NSMaxRange(range) - last.location)
+                }
+            } else {
+                mergedUnclosed.append(range)
+            }
+        }
+        unclosedCodeRanges = mergedUnclosed
+        func inUnclosedCode(_ range: NSRange) -> Bool {
+            guard range.length > 0, !unclosedCodeRanges.isEmpty else { return false }
+            var low = 0
+            var high = unclosedCodeRanges.count
+            while low < high {
+                let mid = (low + high) / 2
+                if NSMaxRange(unclosedCodeRanges[mid]) <= range.location {
+                    low = mid + 1
+                } else {
+                    high = mid
+                }
+            }
+            return low < unclosedCodeRanges.count && unclosedCodeRanges[low].location < NSMaxRange(range)
+        }
         let selectionLocation = min(max(0, selection.location), source.length)
         let validSelection = selection.location >= 0 && selection.length >= 0 && selection.location <= source.length
         let safeSelection = validSelection
@@ -129,6 +162,9 @@ public struct MarkdownProjection: Sendable {
                 }
             }
         }
+        if !unclosedCodeRanges.isEmpty {
+            hidden.removeAll { inUnclosedCode($0) }
+        }
         // Tables remain a single attachment while editing elsewhere; source is revealed on selection.
         var substitutions: [(NSRange, MarkdownAttachment)] = []
         if renderImages {
@@ -146,7 +182,7 @@ public struct MarkdownProjection: Sendable {
             }
         }
         if explicitBlockEditing && !revealAll {
-            for (index, code) in analysis.codeBlocks.enumerated() where !editing(code.range) {
+            for (index, code) in analysis.codeBlocks.enumerated() where code.isClosed && !editing(code.range) {
                 substitutions.append((code.range, .code(codeID: index)))
             }
         }
@@ -159,6 +195,9 @@ public struct MarkdownProjection: Sendable {
         }
         for item in analysis.listItems where item.checkboxRange != nil && !active(item.range) && !editing(item.range) && !revealAll {
             substitutions.append((item.checkboxRange!, .task(itemID: item.id, checked: item.checkbox == .checked)))
+        }
+        if !unclosedCodeRanges.isEmpty {
+            substitutions.removeAll { inUnclosedCode($0.0) }
         }
         substitutions.sort { $0.0.location < $1.0.location }
         // Drop hidden syntax covered by a rendered attachment using a sorted sweep.
@@ -194,7 +233,7 @@ public struct MarkdownProjection: Sendable {
         for h in hidden { events.append((h, .hidden, "")) }
         for (r, a) in substitutions { events.append((r, .attachment(a), "\u{FFFC}")) }
         // List marker replacement keeps a readable bullet/number and nesting indentation.
-        for item in analysis.listItems where !active(item.range) && !editing(item.range) && !revealAll {
+        for item in analysis.listItems where !active(item.range) && !editing(item.range) && !revealAll && !inUnclosedCode(item.markerRange) {
             let visual = String(repeating: " ", count: item.depth * 2) + item.marker
             events.append((item.markerRange, .listPrefix, visual))
         }

@@ -79,26 +79,20 @@ struct HardeningRelatedFenceTests {
     func blockBeingTyped(_ sample: HardeningKeyCase) throws {
         let h = try HardeningEditor(sample.source, caret: sample.caret)
         h.press(sample.keys)
-        withKnownIssue("H01") {
-            #expect(h.source == sample.expected, "\(h.state)")
-        }
+        #expect(h.source == sample.expected, "\(h.state)")
     }
 
     @Test("H01: Backspace at the end of a note with an unclosed fence deletes one character")
     func backspaceInLoadedUnclosedFence() throws {
         let h = try HardeningEditor(Self.notesWithFence, caret: (Self.notesWithFence as NSString).length)
         h.command(#selector(NSResponder.deleteBackward(_:)))
-        withKnownIssue("H01") {
-            #expect(h.source == "Intro\n\n```\n\nAfter one\n\nAfter tw", "\(h.state)")
-        }
+        #expect(h.source == "Intro\n\n```\n\nAfter one\n\nAfter tw", "\(h.state)")
     }
 
     @Test("H01: an unclosed fence in an opened note stays visible, including the fence line")
     func loadedUnclosedFenceIsVisible() throws {
         let h = try HardeningEditor(Self.notesWithFence, caret: 0)
-        withKnownIssue("H01") {
-            #expect(h.view.string == Self.notesWithFence, "\(h.state)")
-        }
+        #expect(h.view.string == Self.notesWithFence, "\(h.state)")
     }
 
     nonisolated static let closedBlocks: [HardeningDisplayPair] = [
@@ -118,9 +112,7 @@ struct HardeningRelatedFenceTests {
         let h = try HardeningEditor("\n\nnext")
         h.type("![alt](abc.png)")
         h.view.setSelectedRange(NSRange(location: h.view.string.utf16.count, length: 0))
-        withKnownIssue("H01c") {
-            #expect(h.view.string == "\u{FFFC}\n\nnext", "\(h.state)")
-        }
+        #expect(h.view.string == "\u{FFFC}\n\nnext", "\(h.state)")
     }
 }
 

@@ -78,6 +78,16 @@ struct MarkdownEditor: NSViewRepresentable {
         var isMarkedTextActive: Bool { isComposing || markedSourceRange != nil }
         var revealAll = false
         var editingBlockRange: NSRange?
+        /// Set while `editingBlockRange` was opened by typing in the block. The Edit button leaves it nil.
+        var automaticBlock: EditableBlock?
+
+        struct EditableBlock {
+            enum Kind { case code, image, table }
+            let kind: Kind
+            let range: NSRange
+            /// The last caret position that belongs to the block. An unclosed fence also owns the blank lines below it.
+            let end: Int
+        }
 
         var liveCellEdit: (originalRange: NSRange, range: NSRange, revision: UInt64, changed: Bool)?
 
@@ -223,6 +233,7 @@ struct MarkdownEditor: NSViewRepresentable {
                 liveCellUndoRange = nil
                 if isMarkedTextActive { discardMarkedComposition() }
                 editingBlockRange = nil
+                automaticBlock = nil
                 pendingImageImport = nil
                 pendingImageImportIsUnconfirmed = false
                 pendingSaveImport = nil

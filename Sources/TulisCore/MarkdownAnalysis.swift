@@ -47,6 +47,7 @@ public struct MarkdownCodeBlock: Equatable, Sendable {
     public let range: NSRange
     public let contentRange: NSRange
     public let language: String?
+    public let isClosed: Bool
 }
 public struct MarkdownImage: Equatable, Sendable {
     public let range: NSRange
@@ -108,7 +109,36 @@ public struct MarkdownAnalysis: Sendable {
             guard let range = entry.range else { return nil }
             return (range, entry.checkbox)
         }.sorted { $0.range.location < $1.range.location }
-        let codeRanges = data.codeRanges.compactMap(\.range).sorted { $0.location < $1.location }
+        let codeEntries = data.codeRanges.compactMap { entry -> (entry: AnalysisCollector.LocatedCode, range: NSRange)? in
+            guard let range = entry.range, range.location >= 0, range.length > 0, NSMaxRange(range) <= ns.length else { return nil }
+            return (entry, range)
+        }.sorted { $0.range.location < $1.range.location }
+        let codes = codeEntries.enumerated().compactMap { index, item -> MarkdownCodeBlock? in
+            var range = item.range
+            let entry = item.entry
+            let openingEnd = min(markdownLineEnd(from: range.location, in: ns), NSMaxRange(range))
+            let openingText = ns.substring(with: NSRange(location: range.location, length: openingEnd - range.location))
+                .trimmingCharacters(in: CharacterSet(charactersIn: "\r\n"))
+            let isFenced = ["`", "~"].contains(openingText.prefix(1))
+                && !isIndentedCode(language: entry.language, code: entry.firstLine + "\n", openingText: openingText)
+            let nextLocation = index + 1 < codeEntries.count ? codeEntries[index + 1].range.location : nil
+            let isClosed = codeBlockIsClosed(range, isFenced: isFenced, codeLineBreaks: entry.lineBreaks,
+                                             nextBlockLocation: nextLocation, source: ns)
+            if isFenced, !isClosed {
+                // The parser adds the line after a list or quote to an unclosed block in it.
+                var end = openingEnd
+                for _ in 0..<entry.lineBreaks where end < NSMaxRange(range) { end = markdownLineEnd(from: end, in: ns) }
+                if let nextLocation { end = min(end, ns.lineRange(for: NSRange(location: nextLocation, length: 0)).location) }
+                range.length = max(0, min(end, NSMaxRange(range)) - range.location)
+            }
+            return MarkdownCodeBlock(
+                range: range,
+                contentRange: codeContentRange(range, isFenced: isFenced, isClosed: isClosed, source: ns),
+                language: entry.language,
+                isClosed: isClosed
+            )
+        }
+        let codeRanges = codes.map(\.range)
         var listIndex = 0
         var codeIndex = 0
         var activeListEnd = 0
@@ -171,10 +201,6 @@ public struct MarkdownAnalysis: Sendable {
             items.append(item)
             foundBlocks.append(MarkdownBlock(id: foundBlocks.count, range: itemRange, kind: .list))
             lineStart = NSMaxRange(line)
-        }
-        let codes = data.codeRanges.compactMap { entry -> MarkdownCodeBlock? in
-            guard let range = entry.range else { return nil }
-            return MarkdownCodeBlock(range: range, contentRange: codeContentRange(range, source: ns), language: entry.language)
         }
         let imgs = data.imageEntries.compactMap { entry -> MarkdownImage? in
             guard let range = entry.range, let destination = entry.destination,
@@ -268,7 +294,8 @@ private struct AnalysisCollector: MarkupWalker {
     struct Located: Sendable { let range: NSRange? }
     struct LocatedCode: Sendable {
         let range: NSRange?
-        let language: String?
+        let language: String?; let firstLine: String
+        let lineBreaks: Int
     }
     struct LocatedImage: Sendable {
         let range: NSRange?
@@ -290,7 +317,11 @@ private struct AnalysisCollector: MarkupWalker {
 
     init(locator: SourceLocator) { self.locator = locator }
     mutating func visitCodeBlock(_ node: Markdown.CodeBlock) {
-        codeRanges.append(LocatedCode(range: node.range.flatMap(locator.range), language: node.language))
+        // Not `isNewline`: it also matches form feeds and U+2028, which do not end a line in Markdown.
+        func endsLine(_ character: Character) -> Bool { character == "\n" || character == "\r\n" || character == "\r" }
+        let lineBreaks = node.code.reduce(0) { $0 + (endsLine($1) ? 1 : 0) }
+        codeRanges.append(LocatedCode(range: node.range.flatMap(locator.range), language: node.language,
+                                      firstLine: String(node.code.prefix { !endsLine($0) }), lineBreaks: lineBreaks))
     }
     mutating func visitImage(_ node: Markdown.Image) {
         imageDepth += 1
@@ -317,25 +348,80 @@ private struct AnalysisCollector: MarkupWalker {
     }
 }
 
-private func codeContentRange(_ range: NSRange, source: NSString) -> NSRange {
+/// Whether the last line of a fenced block is its closing fence. Indented code has no fence, so it counts as closed.
+private func codeBlockIsClosed(_ range: NSRange, isFenced: Bool, codeLineBreaks: Int, nextBlockLocation: Int?, source: NSString) -> Bool {
+    guard isFenced else { return true }
+    if let nextBlockLocation, NSMaxRange(range) > nextBlockLocation { return false }
+    let fence = source.character(at: range.location)
+    var fenceRun = 0
+    while range.location + fenceRun < NSMaxRange(range), source.character(at: range.location + fenceRun) == fence { fenceRun += 1 }
+    let blanks: Set<unichar> = [0x20, 0x09, 0x0A, 0x0D]
+    var end = NSMaxRange(range)
+    while end > range.location, blanks.contains(source.character(at: end - 1)) { end -= 1 }
+    var start = end
+    while start > range.location, source.character(at: start - 1) == fence { start -= 1 }
+    guard end - start >= fenceRun else { return false }
+    // A code line can look like the closing fence. Only the line after all code lines is the real one.
+    guard sourceLineBreaks(in: NSRange(location: range.location, length: start - range.location), source: source) == codeLineBreaks + 1
+    else { return false }
+    var lineStart = start
+    while lineStart > range.location, ![0x0A, 0x0D].contains(source.character(at: lineStart - 1)) { lineStart -= 1 }
+    guard lineStart > range.location else { return false }
+    return (lineStart..<start).allSatisfy { blanks.contains(source.character(at: $0)) || source.character(at: $0) == 0x3E }
+}
+
+/// The end of the line at `location`, including its line break. `NSString.lineRange` also ends lines at U+2028 and U+0085,
+/// which Markdown treats as text.
+private func markdownLineEnd(from location: Int, in source: NSString) -> Int {
+    var end = location
+    while end < source.length {
+        let character = source.character(at: end)
+        end += 1
+        if character == 0x0A { break }
+        if character == 0x0D {
+            if end < source.length, source.character(at: end) == 0x0A { end += 1 }
+            break
+        }
+    }
+    return end
+}
+
+private func sourceLineBreaks(in range: NSRange, source: NSString) -> Int {
+    var count = 0
+    var index = max(0, range.location)
+    let end = min(source.length, NSMaxRange(range))
+    while index < end {
+        let character = source.character(at: index)
+        if character == 0x0A {
+            count += 1
+        } else if character == 0x0D {
+            count += 1
+            if index + 1 < end, source.character(at: index + 1) == 0x0A { index += 1 }
+        }
+        index += 1
+    }
+    return count
+}
+
+private func codeContentRange(_ range: NSRange, isFenced: Bool, isClosed: Bool, source: NSString) -> NSRange {
     guard range.location >= 0, NSMaxRange(range) <= source.length, range.length > 0 else {
         return NSRange(location: max(0, range.location), length: 0)
     }
     func line(at location: Int) -> NSRange { source.lineRange(for: NSRange(location: location, length: 0)) }
-    let opening = line(at: range.location)
-    let openingText = source.substring(with: opening)
-    guard let fenceCharacter = openingText.first(where: { $0 == "`" || $0 == "~" }),
-        openingText.prefix(while: { $0 == " " || $0 == "\t" }).count <= 3
-    else { return range }
+    let openingEnd = min(markdownLineEnd(from: range.location, in: source), NSMaxRange(range))
+    let openingText = source.substring(with: NSRange(location: range.location, length: openingEnd - range.location))
+    guard isFenced, let fenceCharacter = openingText.first(where: { $0 == "`" || $0 == "~" }) else { return range }
     let fenceRun = openingText.drop(while: { $0 == " " || $0 == "\t" }).prefix(while: { $0 == fenceCharacter }).count
     guard fenceRun >= 3 else { return range }
-    let openingEnd = min(NSMaxRange(opening), NSMaxRange(range))
     var bodyStart = openingEnd
-    if bodyStart <= range.location || source.substring(with: NSRange(location: bodyStart - 1, length: 1)) != "\n" {
+    if bodyStart <= range.location {
         bodyStart = range.location
+    } else {
+        let previous = source.character(at: bodyStart - 1)
+        if previous != 0x0A && previous != 0x0D { bodyStart = range.location }
     }
     var bodyEnd = NSMaxRange(range)
-    if bodyStart < bodyEnd {
+    if isClosed, bodyStart < bodyEnd {
         var lastStart = bodyStart
         var cursor = bodyStart
         while cursor < bodyEnd {
