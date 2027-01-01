@@ -356,17 +356,20 @@ struct HardeningRandomEditingTests {
             }
             let before = h.source
             let selection = h.coordinator.sourceSelection
-            let shown = h.view.string as NSString
+            // The text view hands out its live text, so this copies what is shown before the operation.
+            let shown = NSString(string: String(decoding: Array(h.view.string.utf16), as: UTF16.self))
             let caret = h.view.selectedRange()
+            // Asked before the key, because a key can close the code block that it is typed into.
+            let isLiteral = h.coordinator.takesLiteralInput(at: selection)
             session.perform(operation)
             if let problem = inconsistency() { return report(problem) }
             if operation.mustKeepSource, h.source != before { return report("a step that edits nothing changed the source") }
             if h.source != before { earlier.append(before) }
 
             switch operation {
-            case .type(let text) where selection.length == 0 && h.coordinator.editingBlockRange == nil:
+            case .type(let text) where selection.length == 0 && (isLiteral || h.coordinator.editingBlockRange == nil):
                 let plain = NSRange(location: selection.location + text.utf16.count, length: 0)
-                let typed = MarkdownEditing.typedText(text, source: before, selection: selection)
+                let typed = (isLiteral ? nil : MarkdownEditing.typedText(text, source: before, selection: selection))
                     ?? EditTransaction(edits: [TextEdit(range: selection, replacement: text)], selection: plain)
                 let expected = typed.apply(to: before)
                 if h.source != expected?.source { return report("typing changed something else") }
@@ -388,7 +391,12 @@ struct HardeningRandomEditingTests {
                 }
                 if h.source != expected.source { return report("typing a block produced another text than its keys") }
             case .forwardDelete where caret.length == 0 && caret.location < shown.length:
-                let next = shown.rangeOfComposedCharacterSequence(at: caret.location)
+                var next = shown.rangeOfComposedCharacterSequence(at: caret.location)
+                // NSString counts the two halves of a CRLF line break separately, but one key removes both.
+                for start in [caret.location, caret.location - 1] where start >= 0 && start + 2 <= shown.length {
+                    let pair = NSRange(location: start, length: 2)
+                    if shown.substring(with: pair) == "\r\n" { next = pair }
+                }
                 // Attachments stand for whole blocks, and the spaces of a list prefix differ from the source.
                 guard !["\u{FFFC}", " "].contains(shown.substring(with: next)) else { break }
                 if before.utf16.count - h.source.utf16.count != next.length {

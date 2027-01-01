@@ -98,6 +98,24 @@ struct MarkdownEditor: NSViewRepresentable {
         }
         var liveCellUndoRange: SessionRange?
 
+        final class TypingStep {
+            var range: NSRange
+            var caret: Int
+            var endsInWhitespace: Bool
+            init(range: NSRange, caret: Int, endsInWhitespace: Bool) {
+                self.range = range
+                self.caret = caret
+                self.endsInWhitespace = endsInWhitespace
+            }
+        }
+        var typingStep: TypingStep?
+
+        enum CommitUndo {
+            case sourceDiff
+            case typingStart(TypingStep, original: String, replacementLength: Int)
+            case typingExtend(replacementLength: Int)
+        }
+
         /// Shows modal alerts; replaceable so tests never block on a real modal.
         var presentAlert: (NSAlert) -> NSApplication.ModalResponse = { $0.runModal() }
         /// Total UTF-16 units held by registered undo payloads (replacement + replaced fragment).
@@ -226,6 +244,7 @@ struct MarkdownEditor: NSViewRepresentable {
             let sourceChanged = value != source
             let urlChanged = newDocumentURL != documentURL
             guard sourceChanged || urlChanged else { return }
+            typingStep = nil
             documentURL = newDocumentURL
             if sourceChanged {
                 textView?.finishTableCellEditing(notify: false)

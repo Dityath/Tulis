@@ -3,9 +3,10 @@ import TulisCore
 
 /// Applying edits, undo/redo fragments and the find/replace batch.
 extension MarkdownEditor.Coordinator {
-    func apply(_ transaction: EditTransaction, preservingPendingImport: Bool = false, openBlock: Bool = false) {
+    func apply(_ transaction: EditTransaction, preservingPendingImport: Bool = false, openBlock: Bool = false, typingCharacter: Character? = nil) {
         // IME composition owns the source until it commits or cancels; external edits are rejected.
         guard !isMarkedTextActive else { return }
+        if typingCharacter == nil { typingStep = nil }
         if !preservingPendingImport {
             pendingImageImport = nil
             pendingImageImportIsUnconfirmed = false
@@ -13,6 +14,13 @@ extension MarkdownEditor.Coordinator {
         }
         guard let result = transaction.apply(to: source) else { return }
         if result.source == source {
+            if transaction.edits.isEmpty {
+                typingStep?.caret = result.selection.location
+                typingStep?.endsInWhitespace = false
+            } else {
+                // The key replaced a selection with the same text, which is not a continuation of the word before it.
+                typingStep = nil
+            }
             if automaticBlock != nil {
                 if openBlock {
                     updateAutomaticBlock(selection: result.selection)
@@ -23,19 +31,62 @@ extension MarkdownEditor.Coordinator {
             refresh(preserving: result.selection)
             return
         }
+        guard let typingCharacter else {
+            commit(result.source, selection: result.selection, openBlock: openBlock)
+            return
+        }
+        guard textView?.undoManager != nil else { return }
+        if transaction.edits.count == 1 {
+            let edit = transaction.edits[0]
+            let previousSelection = sourceSelection
+            let whitespace = typingCharacter.isWhitespace
+            if let step = typingStep,
+               previousSelection.length == 0,
+               previousSelection.location == step.caret,
+               edit.range.location >= step.range.location,
+               NSMaxRange(edit.range) <= NSMaxRange(step.range),
+               !(step.endsInWhitespace && !whitespace),
+               (textView?.window?.windowController?.document as? NSDocument)?.hasUnautosavedChanges != false,
+               textView?.undoManager?.canUndo == true {
+                step.range.length += edit.replacement.utf16.count - edit.range.length
+                step.caret = result.selection.location
+                step.endsInWhitespace = whitespace
+                commit(result.source, selection: result.selection, openBlock: openBlock,
+                       undoEntry: .typingExtend(replacementLength: edit.replacement.utf16.count))
+                return
+            }
+            let original = (source as NSString).substring(with: edit.range)
+            let step = TypingStep(range: NSRange(location: edit.range.location, length: edit.replacement.utf16.count),
+                                  caret: result.selection.location,
+                                  endsInWhitespace: whitespace)
+            typingStep = step
+            commit(result.source, selection: result.selection, previousSelection: previousSelection, openBlock: openBlock,
+                   undoEntry: .typingStart(step, original: original, replacementLength: edit.replacement.utf16.count))
+            return
+        }
+        typingStep = nil
         commit(result.source, selection: result.selection, openBlock: openBlock)
     }
 
-    func apply(_ edit: TextEdit, selection: NSRange, openBlock: Bool = false) {
-        apply(EditTransaction(edits: [edit], selection: selection), openBlock: openBlock)
+    func apply(_ edit: TextEdit, selection: NSRange, openBlock: Bool = false, typingCharacter: Character? = nil) {
+        apply(EditTransaction(edits: [edit], selection: selection), openBlock: openBlock, typingCharacter: typingCharacter)
     }
 
-    func commit(_ newSource: String, selection: NSRange, previousSelection: NSRange? = nil, openBlock: Bool = false) {
+    func commit(_ newSource: String, selection: NSRange, previousSelection: NSRange? = nil, openBlock: Bool = false, undoEntry: CommitUndo = .sourceDiff) {
         guard let change = SourceDiff.change(from: source, to: newSource), textView?.undoManager != nil else { return }
         let oldSource = source
         let oldAnalysis = openBlock && editingBlockRange == nil ? currentAnalysis : nil
-        registerUndo(change.inverse, selection: previousSelection ?? sourceSelection)
-        textView?.undoManager?.setActionName("Edit Markdown")
+        switch undoEntry {
+        case .sourceDiff:
+            typingStep = nil
+            registerUndo(change.inverse, selection: previousSelection ?? sourceSelection)
+            textView?.undoManager?.setActionName("Edit Markdown")
+        case let .typingStart(step, original, replacementLength):
+            registerUndo(replacing: original, selection: previousSelection ?? sourceSelection, rangeLength: replacementLength) { step.range }
+            textView?.undoManager?.setActionName("Edit Markdown")
+        case let .typingExtend(replacementLength):
+            undoPayloadUTF16Units += replacementLength
+        }
         if automaticBlock == nil { remapEditingBlock(from: oldSource, to: newSource) }
         source = newSource
         sourceRevision &+= 1
@@ -66,6 +117,7 @@ extension MarkdownEditor.Coordinator {
 
     /// Applies an undo/redo edit and registers its inverse, so history only ever holds fragments.
     func restore(applying edit: TextEdit, selection: NSRange) {
+        typingStep = nil
         // Undo during a composition drops the composed characters, which are not part of the source yet.
         let previousSelection = markedSourceRange ?? sourceSelection
         if isMarkedTextActive { discardMarkedComposition() }

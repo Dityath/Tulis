@@ -15,6 +15,7 @@ extension MarkdownEditor.Coordinator {
             lastRenderKey = nil
             refresh(preserving: selection)
         }
+        typingStep = nil
         liveCellEdit = (range, range, sourceRevision, false)
         liveCellUndoRange = nil
         return true
@@ -22,6 +23,7 @@ extension MarkdownEditor.Coordinator {
 
     func publishTableCell(_ replacement: String) {
         guard var edit = liveCellEdit else { return }
+        typingStep = nil
         let newSource = (source as NSString).replacingCharacters(in: edit.range, with: replacement)
         guard newSource != source else { return }
         let change = TextEdit(range: edit.range, replacement: replacement)
@@ -223,6 +225,7 @@ extension MarkdownEditor.Coordinator {
     }
 
     func beginBlockEditing(_ range: NSRange) {
+        typingStep = nil
         guard !isMarkedTextActive, range.location >= 0, NSMaxRange(range) <= source.utf16.count else { return }
         textView?.finishTableCellEditing()
         editingBlockRange = range
@@ -234,6 +237,7 @@ extension MarkdownEditor.Coordinator {
     }
 
     func finishBlockEditing() {
+        typingStep = nil
         textView?.finishTableCellEditing()
         guard !isMarkedTextActive, let range = editingBlockRange else { return }
         let selection = sourceSelection

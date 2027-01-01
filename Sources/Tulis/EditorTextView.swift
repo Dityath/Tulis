@@ -4,6 +4,7 @@ import TulisCore
 @MainActor
 protocol EditorTextViewHandler: AnyObject {
     func handleInsert(_ value: String, replacementRange: NSRange) -> Bool
+    func handleTyping(_ value: String, replacementRange: NSRange) -> Bool
     func handleCommand(_ command: Selector) -> Bool
     func beginMarkedText(replacementRange: NSRange)
     func commitMarkedText(_ value: String)
@@ -23,6 +24,9 @@ protocol EditorTextViewHandler: AnyObject {
 }
 
 extension EditorTextViewHandler {
+    func handleTyping(_ value: String, replacementRange: NSRange) -> Bool {
+        handleInsert(value, replacementRange: replacementRange)
+    }
     func editorViewportDidChange() {}
     func beginTableCellEditing(_ range: NSRange) -> Bool { false }
     func publishTableCell(_ replacement: String) {}
@@ -252,7 +256,7 @@ final class EditorTextView: NSTextView {
             handler?.commitMarkedText(value)
             return
         }
-        _ = handler?.handleInsert(value, replacementRange: replacementRange)
+        _ = handler?.handleTyping(value, replacementRange: replacementRange)
     }
 
     override func setMarkedText(_ string: Any, selectedRange: NSRange, replacementRange: NSRange) {

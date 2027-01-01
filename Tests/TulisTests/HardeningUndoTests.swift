@@ -59,9 +59,7 @@ struct HardeningUndoTests {
         h.press("one two")
         try #require(h.source == "one two", "\(h.state)")
         let states = h.undoStates()
-        withKnownIssue("H16") {
-            #expect(states == ["one two", "one ", ""])
-        }
+        #expect(states == ["one two", "one ", ""])
     }
 
     @Test("H16: redo replays typing one word at a time")
@@ -71,9 +69,7 @@ struct HardeningUndoTests {
         try #require(h.source == "one two", "\(h.state)")
         try #require(h.undoStates().last == "", "\(h.state)")
         let states = h.redoStates()
-        withKnownIssue("H16") {
-            #expect(states == ["", "one ", "one two"])
-        }
+        #expect(states == ["", "one ", "one two"])
     }
 
     @Test("H16: undoing all typing returns to the empty document and redo restores it")
@@ -94,12 +90,8 @@ struct HardeningUndoTests {
         h.undoManager.undo()
         let source = h.source
         let selection = h.coordinator.sourceSelection
-        withKnownIssue("H16") {
-            #expect(source == "alpha beta")
-        }
-        withKnownIssue("H16") {
-            #expect(selection == NSRange(location: 6, length: 0))
-        }
+        #expect(source == "alpha beta")
+        #expect(selection == NSRange(location: 6, length: 0))
     }
 
     @Test("H16: undoing one typed character restores the caret before it")
@@ -123,9 +115,7 @@ struct HardeningUndoTests {
         // A fix that merged the new typing into the earlier word would remove "abc" too.
         #expect(h.source == "abc")
         let rest = h.undoStates()
-        withKnownIssue("H16") {
-            #expect(rest == ["abc", ""])
-        }
+        #expect(rest == ["abc", ""])
     }
 
     @Test("H16: changing the selection ends the step")
@@ -137,9 +127,7 @@ struct HardeningUndoTests {
         h.press("cd")
         try #require(h.source == "abcd", "\(h.state)")
         let states = h.undoStates()
-        withKnownIssue("H16") {
-            #expect(states == ["abcd", "ab", ""])
-        }
+        #expect(states == ["abcd", "ab", ""])
     }
 
     @Test("H16: changing the selection alone adds no undo step")
@@ -224,9 +212,7 @@ struct HardeningUndoTests {
 
         h.undoManager.undo()
         let afterOneUndo = h.source
-        withKnownIssue("H16") {
-            #expect(afterOneUndo == afterInterruption, "\(interruption)")
-        }
+        #expect(afterOneUndo == afterInterruption, "\(interruption)")
         #expect(h.undoStates().last == start, "\(interruption)")
     }
 
@@ -243,9 +229,7 @@ struct HardeningUndoTests {
         try #require(h.source == "abcdZ", "\(h.state)")
         let states = h.undoStates()
         #expect(states.last == "abZ")
-        withKnownIssue("H16") {
-            #expect(states == ["abcdZ", "abZ"])
-        }
+        #expect(states == ["abcdZ", "abZ"])
     }
 
     // NSDocument counts undo registrations to know about unsaved changes, so a step must not grow across a save.
@@ -264,9 +248,7 @@ struct HardeningUndoTests {
         #expect(document.isDocumentEdited)
         h.press("d")
         let states = h.undoStates()
-        withKnownIssue("H16") {
-            #expect(states == ["abcd", "ab", ""])
-        }
+        #expect(states == ["abcd", "ab", ""])
     }
 
     @Test("H16: auto-paired characters belong to the word they are typed in",
@@ -276,13 +258,9 @@ struct HardeningUndoTests {
         h.press(typed)
         try #require(h.source == typed, "\(h.state)")
         let undone = h.undoStates()
-        withKnownIssue("H16") {
-            #expect(undone == [typed, firstWord, ""])
-        }
+        #expect(undone == [typed, firstWord, ""])
         let redone = h.redoStates()
-        withKnownIssue("H16") {
-            #expect(redone == ["", firstWord, typed])
-        }
+        #expect(redone == ["", firstWord, typed])
     }
 
     @Test("H16: typing over text that a bracket just wrapped is a new step")
@@ -294,6 +272,15 @@ struct HardeningUndoTests {
         #expect(h.undoStates() == ["alpha (x) gamma", "alpha (beta) gamma", "alpha beta gamma"])
     }
 
+    @Test("H16: typing the same character over wrapped text ends the step")
+    func retypingWrappedTextIsANewStep() throws {
+        let h = try HardeningEditor.keyboard("a")
+        h.event { h.view.setSelectedRange(NSRange(location: 0, length: 1)) }
+        h.press("(ab")
+        try #require(h.source == "(ab)", "\(h.state)")
+        #expect(h.undoStates() == ["(ab)", "(a)", "a"])
+    }
+
     @Test("H16: typing in an open code block undoes per word")
     func codeBlockTypingUndoesPerWord() throws {
         let start = "```\nx\n```\n\nend"
@@ -303,9 +290,7 @@ struct HardeningUndoTests {
         h.press("a b")
         try #require(h.source == "```\nxa b\n```\n\nend", "\(h.state)")
         let states = h.undoStates()
-        withKnownIssue("H16") {
-            #expect(states == ["```\nxa b\n```\n\nend", "```\nxa \n```\n\nend", start])
-        }
+        #expect(states == ["```\nxa b\n```\n\nend", "```\nxa \n```\n\nend", start])
     }
 
     // Dictation and text services insert several characters at once.
@@ -317,9 +302,7 @@ struct HardeningUndoTests {
         h.press("cd")
         try #require(h.source == "ab brave newcd", "\(h.state)")
         let states = h.undoStates()
-        withKnownIssue("H16") {
-            #expect(states == ["ab brave newcd", "ab brave new", "ab", ""])
-        }
+        #expect(states == ["ab brave newcd", "ab brave new", "ab", ""])
     }
 
     @Test("H16: a table cell session after typing is its own step, and the typing before it is one step")
@@ -339,9 +322,7 @@ struct HardeningUndoTests {
         #expect(h.source == typed)
         h.undoManager.undo()
         let afterSecondUndo = h.source
-        withKnownIssue("H16") {
-            #expect(afterSecondUndo == "\n\n" + table)
-        }
+        #expect(afterSecondUndo == "\n\n" + table)
     }
 
     @Test("H16: typing over a selection is part of the step it starts")
@@ -354,12 +335,8 @@ struct HardeningUndoTests {
         h.undoManager.undo()
         let source = h.source
         let selection = h.coordinator.sourceSelection
-        withKnownIssue("H16") {
-            #expect(source == original)
-        }
-        withKnownIssue("H16") {
-            #expect(selection == NSRange(location: 6, length: 4))
-        }
+        #expect(source == original)
+        #expect(selection == NSRange(location: 6, length: 4))
         #expect(h.undoStates().last == original)
     }
 
@@ -407,13 +384,9 @@ struct HardeningUndoTests {
         // Every state must be a whole-character prefix; a split cluster would not compare equal as Characters.
         #expect(undone.allSatisfy { typed.starts(with: $0) }, "\(undone.map(\.debugDescription))")
         #expect(undone.last == "")
-        withKnownIssue("H16") {
-            #expect(undone == [typed, "🙂👨‍👩‍👧 ", ""])
-        }
+        #expect(undone == [typed, "🙂👨‍👩‍👧 ", ""])
         let redone = h.redoStates()
         #expect(redone.last == typed)
-        withKnownIssue("H16") {
-            #expect(redone == ["", "🙂👨‍👩‍👧 ", typed])
-        }
+        #expect(redone == ["", "🙂👨‍👩‍👧 ", typed])
     }
 }
