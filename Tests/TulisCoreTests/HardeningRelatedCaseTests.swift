@@ -113,9 +113,7 @@ struct HardeningRelatedCaseTests {
         let projection = MarkdownProjection(analysis: MarkdownAnalysis(source: source), selection: caret(0))
         let shown = (projection.string as NSString).range(of: "1. child").location
         let mapped = try #require(projection.sourceRange(forDisplayRange: caret(shown), affinity: .leading))
-        withKnownIssue("H05e") {
-            #expect(mapped == caret((source as NSString).range(of: "1. child").location))
-        }
+        #expect(mapped == caret((source as NSString).range(of: "1. child").location))
     }
 
     // MARK: H06
@@ -137,9 +135,7 @@ struct HardeningRelatedCaseTests {
     @Test("H06: Later lines of any paragraph, heading or quote hide only their own markers", arguments: shiftedLines)
     func laterLineDisplay(_ sample: HardeningDisplayCase) {
         let shown = display(sample.source)
-        withKnownIssue("H06") {
-            #expect(shown == sample.expected)
-        }
+        #expect(shown == sample.expected)
     }
 
     // Comparing the exact strings also catches a fix that drops the formatting instead of moving it to the right place.
@@ -160,9 +156,7 @@ struct HardeningRelatedCaseTests {
         let analysis = MarkdownAnalysis(source: sample.source)
         let hidden = analysis.spans.filter { $0.kind == .syntaxMarker }.map { text(sample.source, $0.range) }
         let images = analysis.images.map { text(sample.source, $0.range) }
-        withKnownIssue(Comment(rawValue: sample.id)) {
-            #expect([hidden, images] == [sample.hidden, sample.images])
-        }
+        #expect([hidden, images] == [sample.hidden, sample.images])
     }
 
     // MARK: H08
@@ -221,12 +215,10 @@ struct HardeningRelatedCaseTests {
 
     @Test("H09: Quote markers without spaces do not crash the process either")
     func deepQuoteWithoutSpaces() async {
-        await withKnownIssue("H09") {
-            await #expect(processExitsWith: .success) {
-                // The app parses on the main thread, which has a larger stack than the others.
-                await MainActor.run {
-                    _ = MarkdownAnalysis(source: "intro\n\n" + String(repeating: ">", count: 30_000) + "boom")
-                }
+        await #expect(processExitsWith: .success) {
+            // The app parses on the main thread, which has a larger stack than the others.
+            await MainActor.run {
+                _ = MarkdownAnalysis(source: "intro\n\n" + String(repeating: ">", count: 30_000) + "boom")
             }
         }
     }

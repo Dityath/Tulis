@@ -269,7 +269,9 @@ public struct MarkdownProjection: Sendable {
         case .hidden: sourceOffset = affinity == .leading ? segment.sourceRange.location : NSMaxRange(segment.sourceRange)
         case .attachment:
             sourceOffset = offset <= segment.displayRange.location ? segment.sourceRange.location : NSMaxRange(segment.sourceRange)
-        case .text, .listPrefix:
+        case .listPrefix:
+            sourceOffset = prefixOffset(offset, from: segment.displayRange, to: segment.sourceRange)
+        case .text:
             sourceOffset = segment.sourceRange.location + min(segment.sourceRange.length, max(0, offset - segment.displayRange.location))
         }
         return NSRange(location: sourceOffset, length: 0)
@@ -325,10 +327,18 @@ public struct MarkdownProjection: Sendable {
         case .hidden: displayOffset = segment.displayRange.location
         case .attachment:
             displayOffset = offset <= segment.sourceRange.location ? segment.displayRange.location : NSMaxRange(segment.displayRange)
-        case .text, .listPrefix:
+        case .listPrefix:
+            displayOffset = prefixOffset(offset, from: segment.sourceRange, to: segment.displayRange)
+        case .text:
             displayOffset = segment.displayRange.location + min(segment.displayRange.length, max(0, offset - segment.sourceRange.location))
         }
         return NSRange(location: displayOffset, length: 0)
+    }
+
+    /// Only the indentation differs between both forms of a list prefix, so the marker aligns at the end.
+    private func prefixOffset(_ offset: Int, from: NSRange, to: NSRange) -> Int {
+        if offset <= from.location { return to.location }
+        return max(to.location, NSMaxRange(to) - max(0, NSMaxRange(from) - offset))
     }
 
     private enum Coordinate { case source, display }
