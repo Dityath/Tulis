@@ -48,6 +48,9 @@ extension MarkdownEditor.Coordinator {
 
     /// Applies an undo/redo edit and registers its inverse, so history only ever holds fragments.
     func restore(applying edit: TextEdit, selection: NSRange) {
+        // Undo during a composition drops the composed characters, which are not part of the source yet.
+        let previousSelection = markedSourceRange ?? sourceSelection
+        if isMarkedTextActive { discardMarkedComposition() }
         let cell = textView?.activeTableCell
         let cellSelection = cell?.textView.selectedRange()
         textView?.finishTableCellEditing(notify: false)
@@ -58,7 +61,7 @@ extension MarkdownEditor.Coordinator {
         }
         let fragment = (source as NSString).substring(with: edit.range)
         registerUndo(TextEdit(range: NSRange(location: edit.range.location, length: edit.replacement.utf16.count),
-                              replacement: fragment), selection: sourceSelection)
+                              replacement: fragment), selection: previousSelection)
         remapEditingBlock(from: source, to: result.source)
         source = result.source
         sourceRevision &+= 1
@@ -80,6 +83,7 @@ extension MarkdownEditor.Coordinator {
 
     func beginFindReplacement() {
         guard !isFindReplacementBatch else { return }
+        guard !isMarkedTextActive, textView?.hasMarkedText() != true else { return }
         if !revealAll { setFindVisible(true) }
         isFindReplacementBatch = true
         findBatchSource = source
@@ -100,6 +104,10 @@ extension MarkdownEditor.Coordinator {
         let replacement = view.string
         let selection = view.selectedRange()
         if replacement != oldSource {
+            if replacement.contains("\u{FFFC}") && !oldSource.contains("\u{FFFC}") {
+                refresh(preserving: oldSelection)
+                return
+            }
             commit(replacement, selection: selection, previousSelection: oldSelection)
         } else {
             refresh(preserving: selection)
