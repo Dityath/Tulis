@@ -57,6 +57,39 @@ public struct MarkdownProjection: Sendable {
         self.renderedTableRanges = renderedTableRanges
         self.forcedRenderedTableRanges = forcedRenderedTableRanges
         let source = analysis.source as NSString
+        var unclosedCodeRanges: [NSRange] = analysis.codeBlocks.compactMap { code in
+            guard !code.isClosed else { return nil }
+            let range = code.range
+            guard range.location >= 0, range.location < source.length, NSMaxRange(range) <= source.length else { return range }
+            let lineStart = source.lineRange(for: NSRange(location: range.location, length: 0)).location
+            return NSRange(location: lineStart, length: max(0, NSMaxRange(range) - lineStart))
+        }
+        unclosedCodeRanges.sort { $0.location < $1.location }
+        var mergedUnclosed: [NSRange] = []
+        for range in unclosedCodeRanges where range.length > 0 {
+            if let last = mergedUnclosed.last, range.location <= NSMaxRange(last) {
+                if NSMaxRange(range) > NSMaxRange(last) {
+                    mergedUnclosed[mergedUnclosed.count - 1] = NSRange(location: last.location, length: NSMaxRange(range) - last.location)
+                }
+            } else {
+                mergedUnclosed.append(range)
+            }
+        }
+        unclosedCodeRanges = mergedUnclosed
+        func inUnclosedCode(_ range: NSRange) -> Bool {
+            guard range.length > 0, !unclosedCodeRanges.isEmpty else { return false }
+            var low = 0
+            var high = unclosedCodeRanges.count
+            while low < high {
+                let mid = (low + high) / 2
+                if NSMaxRange(unclosedCodeRanges[mid]) <= range.location {
+                    low = mid + 1
+                } else {
+                    high = mid
+                }
+            }
+            return low < unclosedCodeRanges.count && unclosedCodeRanges[low].location < NSMaxRange(range)
+        }
         let selectionLocation = min(max(0, selection.location), source.length)
         let validSelection = selection.location >= 0 && selection.length >= 0 && selection.location <= source.length
         let safeSelection = validSelection
@@ -129,6 +162,9 @@ public struct MarkdownProjection: Sendable {
                 }
             }
         }
+        if !unclosedCodeRanges.isEmpty {
+            hidden.removeAll { inUnclosedCode($0) }
+        }
         // Tables remain a single attachment while editing elsewhere; source is revealed on selection.
         var substitutions: [(NSRange, MarkdownAttachment)] = []
         if renderImages {
@@ -146,7 +182,7 @@ public struct MarkdownProjection: Sendable {
             }
         }
         if explicitBlockEditing && !revealAll {
-            for (index, code) in analysis.codeBlocks.enumerated() where !editing(code.range) {
+            for (index, code) in analysis.codeBlocks.enumerated() where code.isClosed && !editing(code.range) {
                 substitutions.append((code.range, .code(codeID: index)))
             }
         }
@@ -159,6 +195,9 @@ public struct MarkdownProjection: Sendable {
         }
         for item in analysis.listItems where item.checkboxRange != nil && !active(item.range) && !editing(item.range) && !revealAll {
             substitutions.append((item.checkboxRange!, .task(itemID: item.id, checked: item.checkbox == .checked)))
+        }
+        if !unclosedCodeRanges.isEmpty {
+            substitutions.removeAll { inUnclosedCode($0.0) }
         }
         substitutions.sort { $0.0.location < $1.0.location }
         // Drop hidden syntax covered by a rendered attachment using a sorted sweep.
@@ -194,7 +233,7 @@ public struct MarkdownProjection: Sendable {
         for h in hidden { events.append((h, .hidden, "")) }
         for (r, a) in substitutions { events.append((r, .attachment(a), "\u{FFFC}")) }
         // List marker replacement keeps a readable bullet/number and nesting indentation.
-        for item in analysis.listItems where !active(item.range) && !editing(item.range) && !revealAll {
+        for item in analysis.listItems where !active(item.range) && !editing(item.range) && !revealAll && !inUnclosedCode(item.markerRange) {
             let visual = String(repeating: " ", count: item.depth * 2) + item.marker
             events.append((item.markerRange, .listPrefix, visual))
         }
@@ -231,10 +270,65 @@ public struct MarkdownProjection: Sendable {
         else { return nil }
         if string.isEmpty { return NSRange(location: 0, length: 0) }
         if range.length == 0 { return sourceCaret(forDisplayOffset: range.location, affinity: affinity) }
+        return mappedDisplayRange(range, includeBoundaryHidden: true)
+    }
+
+    /// Maps a nonempty display selection to source. Hidden syntax at either edge is
+    /// added only when the whole construct it delimits is selected; syntax strictly
+    /// inside the selection is retained.
+    public func sourceRange(forSelection displayRange: NSRange) -> NSRange? {
+        let displayLength = (string as NSString).length
+        guard displayRange.length > 0, displayRange.location >= 0, displayRange.location <= displayLength,
+            displayRange.length <= displayLength - displayRange.location
+        else { return nil }
+        let sourceLength = (analysis.source as NSString).length
+        if displayRange.location == 0 && NSMaxRange(displayRange) == displayLength {
+            return NSRange(location: 0, length: sourceLength)
+        }
+        guard let narrow = mappedDisplayRange(displayRange, includeBoundaryHidden: false) else { return nil }
+        let list = analysis.selectionConstructs
+        var start = narrow.location
+        var finish = NSMaxRange(narrow)
+        func contentSelected(_ construct: MarkdownSelectionConstruct) -> Bool {
+            start <= construct.content.location && NSMaxRange(construct.content) <= finish
+        }
+        func include(_ index: Int) -> Bool {
+            let construct = list.constructs[index]
+            let newStart = min(start, construct.opening.location)
+            let newFinish = construct.closing.map { max(finish, NSMaxRange($0)) }
+                ?? max(finish, NSMaxRange(construct.content))
+            guard newStart != start || newFinish != finish else { return false }
+            start = newStart
+            finish = newFinish
+            return true
+        }
+        while true {
+            var progressed = false
+            if let index = list.byOpeningEnd[start] {
+                let construct = list.constructs[index]
+                if isHiddenSyntax(construct.opening), contentSelected(construct), include(index) {
+                    progressed = true
+                }
+            }
+            if let index = list.byClosingStart[finish] {
+                let construct = list.constructs[index]
+                if let closing = construct.closing, isHiddenSyntax(closing), contentSelected(construct), include(index) {
+                    progressed = true
+                }
+            }
+            if !progressed { break }
+        }
+        guard start <= finish, finish <= sourceLength else { return nil }
+        return NSRange(location: start, length: finish - start)
+    }
+
+    private func mappedDisplayRange(_ range: NSRange, includeBoundaryHidden: Bool) -> NSRange? {
         let hits = overlappingSegments(range, coordinate: .display).filter { segment in
             if segment.kind == .hidden {
                 let position = segment.displayRange.location
-                return position >= range.location && position <= NSMaxRange(range)
+                return includeBoundaryHidden
+                    ? position >= range.location && position <= NSMaxRange(range)
+                    : position > range.location && position < NSMaxRange(range)
             }
             return NSIntersectionRange(range, segment.displayRange).length > 0
         }
@@ -256,6 +350,24 @@ public struct MarkdownProjection: Sendable {
         return NSRange(location: start, length: max(0, finish - start))
     }
 
+    private func isHiddenSyntax(_ range: NSRange) -> Bool {
+        guard range.length > 0 else { return false }
+        var low = 0
+        var high = segments.count
+        while low < high {
+            let mid = (low + high) / 2
+            if NSMaxRange(segments[mid].sourceRange) <= range.location {
+                low = mid + 1
+            } else {
+                high = mid
+            }
+        }
+        guard low < segments.count else { return false }
+        let segment = segments[low]
+        return segment.kind == .hidden && segment.sourceRange.location <= range.location
+            && NSMaxRange(segment.sourceRange) >= NSMaxRange(range)
+    }
+
     private func sourceCaret(forDisplayOffset offset: Int, affinity: MarkdownProjectionAffinity) -> NSRange? {
         let candidates = boundarySegments(at: offset, coordinate: .display)
         let hiddenAtBoundary = candidates.filter { $0.kind == .hidden && $0.displayRange.location == offset }
@@ -269,7 +381,9 @@ public struct MarkdownProjection: Sendable {
         case .hidden: sourceOffset = affinity == .leading ? segment.sourceRange.location : NSMaxRange(segment.sourceRange)
         case .attachment:
             sourceOffset = offset <= segment.displayRange.location ? segment.sourceRange.location : NSMaxRange(segment.sourceRange)
-        case .text, .listPrefix:
+        case .listPrefix:
+            sourceOffset = prefixOffset(offset, from: segment.displayRange, to: segment.sourceRange)
+        case .text:
             sourceOffset = segment.sourceRange.location + min(segment.sourceRange.length, max(0, offset - segment.displayRange.location))
         }
         return NSRange(location: sourceOffset, length: 0)
@@ -325,10 +439,18 @@ public struct MarkdownProjection: Sendable {
         case .hidden: displayOffset = segment.displayRange.location
         case .attachment:
             displayOffset = offset <= segment.sourceRange.location ? segment.displayRange.location : NSMaxRange(segment.displayRange)
-        case .text, .listPrefix:
+        case .listPrefix:
+            displayOffset = prefixOffset(offset, from: segment.sourceRange, to: segment.displayRange)
+        case .text:
             displayOffset = segment.displayRange.location + min(segment.displayRange.length, max(0, offset - segment.sourceRange.location))
         }
         return NSRange(location: displayOffset, length: 0)
+    }
+
+    /// Only the indentation differs between both forms of a list prefix, so the marker aligns at the end.
+    private func prefixOffset(_ offset: Int, from: NSRange, to: NSRange) -> Int {
+        if offset <= from.location { return to.location }
+        return max(to.location, NSMaxRange(to) - max(0, NSMaxRange(from) - offset))
     }
 
     private enum Coordinate { case source, display }

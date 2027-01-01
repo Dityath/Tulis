@@ -47,6 +47,7 @@ public struct MarkdownCodeBlock: Equatable, Sendable {
     public let range: NSRange
     public let contentRange: NSRange
     public let language: String?
+    public let isClosed: Bool
 }
 public struct MarkdownImage: Equatable, Sendable {
     public let range: NSRange
@@ -55,10 +56,24 @@ public struct MarkdownImage: Equatable, Sendable {
 }
 public struct MarkdownTableInfo: Equatable, Sendable { public let range: NSRange }
 
+struct MarkdownSelectionConstruct: Equatable, Sendable {
+    let opening: NSRange
+    let closing: NSRange?
+    let content: NSRange
+}
+
+struct MarkdownSelectionConstructList: Sendable {
+    let constructs: [MarkdownSelectionConstruct]
+    /// Indices of `constructs` by the position where the opening marker ends and where the closing marker starts.
+    let byOpeningEnd: [Int: Int]
+    let byClosingStart: [Int: Int]
+}
+
 /// Parsed metadata over canonical Markdown. Every range uses UTF-16 offsets.
 public struct MarkdownAnalysis: Sendable {
     public let source: String
     public let spans: [MarkdownSpan]
+    let selectionConstructs: MarkdownSelectionConstructList
     public let blocks: [MarkdownBlock]
     /// Ids of `blocks` whose activation can reveal hidden syntax in a projection.
     public let revealingBlockIDs: Set<Int>
@@ -71,10 +86,23 @@ public struct MarkdownAnalysis: Sendable {
     public init(source: String) {
         self.source = source
         let ns = source as NSString
-        let document = Document(parsing: source)
-        let locator = SourceLocator(text: source)
-        let parsed = MarkdownHighlighter.spans(in: document, locator: locator, source: ns)
+        let data = withMarkdownDocument(source: source) { document, locator in
+            let spans = MarkdownHighlighter.spans(in: document, locator: locator, source: source as NSString)
+            var collector = AnalysisCollector(locator: locator)
+            collector.visit(document)
+            return ParsedAnalysis(
+                spans: spans,
+                codeRanges: collector.codeRanges,
+                imageEntries: collector.imageEntries,
+                listEntries: collector.listEntries,
+                tableRanges: collector.tableRanges,
+                thematicBreakRanges: collector.thematicBreakRanges,
+                paragraphRanges: collector.paragraphRanges
+            )
+        }
+        let parsed = data.spans
         spans = parsed
+        selectionConstructs = makeSelectionConstructList(spans: parsed, source: ns)
         var foundBlocks: [MarkdownBlock] = []
         for span in parsed where span.kind != .syntaxMarker {
             let kind: MarkdownBlock.Kind
@@ -91,14 +119,41 @@ public struct MarkdownAnalysis: Sendable {
             }
             foundBlocks.append(MarkdownBlock(id: foundBlocks.count, range: span.range, kind: kind))
         }
-        var collector = AnalysisCollector(locator: locator)
-        collector.visit(document)
         var items: [MarkdownListItem] = []
-        let listEntries = collector.listEntries.compactMap { entry -> (range: NSRange, checkbox: Checkbox?)? in
+        let listEntries = data.listEntries.compactMap { entry -> (range: NSRange, checkbox: Checkbox?)? in
             guard let range = entry.range else { return nil }
             return (range, entry.checkbox)
         }.sorted { $0.range.location < $1.range.location }
-        let codeRanges = collector.codeRanges.compactMap(\.range).sorted { $0.location < $1.location }
+        let codeEntries = data.codeRanges.compactMap { entry -> (entry: AnalysisCollector.LocatedCode, range: NSRange)? in
+            guard let range = entry.range, range.location >= 0, range.length > 0, NSMaxRange(range) <= ns.length else { return nil }
+            return (entry, range)
+        }.sorted { $0.range.location < $1.range.location }
+        let codes = codeEntries.enumerated().compactMap { index, item -> MarkdownCodeBlock? in
+            var range = item.range
+            let entry = item.entry
+            let openingEnd = min(markdownLineEnd(from: range.location, in: ns), NSMaxRange(range))
+            let openingText = ns.substring(with: NSRange(location: range.location, length: openingEnd - range.location))
+                .trimmingCharacters(in: CharacterSet(charactersIn: "\r\n"))
+            let isFenced = ["`", "~"].contains(openingText.prefix(1))
+                && !isIndentedCode(language: entry.language, code: entry.firstLine + "\n", openingText: openingText)
+            let nextLocation = index + 1 < codeEntries.count ? codeEntries[index + 1].range.location : nil
+            let isClosed = codeBlockIsClosed(range, isFenced: isFenced, codeLineBreaks: entry.lineBreaks,
+                                             nextBlockLocation: nextLocation, source: ns)
+            if isFenced, !isClosed {
+                // The parser adds the line after a list or quote to an unclosed block in it.
+                var end = openingEnd
+                for _ in 0..<entry.lineBreaks where end < NSMaxRange(range) { end = markdownLineEnd(from: end, in: ns) }
+                if let nextLocation { end = min(end, ns.lineRange(for: NSRange(location: nextLocation, length: 0)).location) }
+                range.length = max(0, min(end, NSMaxRange(range)) - range.location)
+            }
+            return MarkdownCodeBlock(
+                range: range,
+                contentRange: codeContentRange(range, isFenced: isFenced, isClosed: isClosed, source: ns),
+                language: entry.language,
+                isClosed: isClosed
+            )
+        }
+        let codeRanges = codes.map(\.range)
         var listIndex = 0
         var codeIndex = 0
         var activeListEnd = 0
@@ -162,19 +217,19 @@ public struct MarkdownAnalysis: Sendable {
             foundBlocks.append(MarkdownBlock(id: foundBlocks.count, range: itemRange, kind: .list))
             lineStart = NSMaxRange(line)
         }
-        let codes = collector.codeRanges.compactMap { entry -> MarkdownCodeBlock? in
-            guard let range = entry.range else { return nil }
-            return MarkdownCodeBlock(range: range, contentRange: codeContentRange(range, source: ns), language: entry.language)
-        }
-        let imgs = collector.imageEntries.compactMap { entry -> MarkdownImage? in
-            guard let range = entry.range, let destination = entry.destination else { return nil }
+        let imgs = data.imageEntries.compactMap { entry -> MarkdownImage? in
+            guard let range = entry.range, let destination = entry.destination,
+                  range.location >= 0, NSMaxRange(range) >= range.location + 2, NSMaxRange(range) <= ns.length else { return nil }
+            guard ns.character(at: range.location) == 0x21, ns.character(at: range.location + 1) == 0x5B else { return nil }
+            guard let labelEnd = labelEnd(in: ns, opening: range.location + 1, rangeEnd: NSMaxRange(range)),
+                  hasValidLinkTail(in: ns, labelEnd: labelEnd, rangeEnd: NSMaxRange(range)) else { return nil }
             return MarkdownImage(range: range, destination: destination, alt: entry.alt)
         }
-        let tables = collector.tableRanges.compactMap { $0.range }.map { MarkdownTableInfo(range: $0) }
+        let tables = data.tableRanges.compactMap { $0.range }.map { MarkdownTableInfo(range: $0) }
         for table in tables { foundBlocks.append(MarkdownBlock(id: foundBlocks.count, range: table.range, kind: .table)) }
-        let thematicBreaks = collector.thematicBreakRanges.compactMap(\.range)
+        let thematicBreaks = data.thematicBreakRanges.compactMap(\.range)
         for range in thematicBreaks { foundBlocks.append(MarkdownBlock(id: foundBlocks.count, range: range, kind: .thematicBreak)) }
-        for paragraph in collector.paragraphRanges.compactMap(\.range) {
+        for paragraph in data.paragraphRanges.compactMap(\.range) {
             foundBlocks.append(MarkdownBlock(id: foundBlocks.count, range: paragraph, kind: .paragraph))
         }
         listItems = items
@@ -185,6 +240,82 @@ public struct MarkdownAnalysis: Sendable {
         blocks = foundBlocks
         revealingBlockIDs = blocksRevealingSyntax(foundBlocks, spans: parsed)
     }
+}
+
+private func makeSelectionConstructList(spans: [MarkdownSpan], source: NSString) -> MarkdownSelectionConstructList {
+    func isMarker(_ index: Int) -> Bool {
+        index < spans.count && spans[index].kind == .syntaxMarker
+    }
+    func lineContent(after marker: NSRange) -> NSRange {
+        let location = min(max(0, marker.location), max(0, source.length - 1))
+        let line = source.lineRange(for: NSRange(location: location, length: 0))
+        var end = NSMaxRange(line)
+        let lineStart = line.location
+        while end > lineStart {
+            let unit = source.character(at: end - 1)
+            if unit == 0x0A || unit == 0x0D { end -= 1 } else { break }
+        }
+        let start = min(max(NSMaxRange(marker), lineStart), max(lineStart, end))
+        return NSRange(location: start, length: max(0, end - start))
+    }
+    func appendLineConstruct(_ marker: NSRange, to constructs: inout [MarkdownSelectionConstruct]) {
+        constructs.append(
+            MarkdownSelectionConstruct(
+                opening: marker, closing: nil, content: lineContent(after: marker)))
+    }
+    var constructs: [MarkdownSelectionConstruct] = []
+    var i = 0
+    while i < spans.count {
+        let span = spans[i]
+        switch span.kind {
+        case .strong, .emphasis, .strikethrough, .inlineCode, .link:
+            if isMarker(i + 1), isMarker(i + 2) {
+                let opening = spans[i + 1].range
+                let closing = spans[i + 2].range
+                if opening.length > 0, closing.length > 0,
+                   opening.location >= 0, NSMaxRange(closing) <= source.length,
+                   NSMaxRange(opening) <= closing.location {
+                    constructs.append(
+                        MarkdownSelectionConstruct(
+                            opening: opening, closing: closing,
+                            content: NSRange(
+                                location: NSMaxRange(opening),
+                                length: closing.location - NSMaxRange(opening))))
+                }
+                i += 3
+                continue
+            }
+        case .heading:
+            if isMarker(i + 1), spans[i + 1].range.location == span.range.location {
+                appendLineConstruct(spans[i + 1].range, to: &constructs)
+                i += 2
+                continue
+            }
+        case .blockQuote:
+            var next = i + 1
+            while isMarker(next),
+                  spans[next].range.location >= 0,
+                  NSMaxRange(spans[next].range) <= source.length,
+                  source.substring(with: spans[next].range).contains(">")
+            {
+                appendLineConstruct(spans[next].range, to: &constructs)
+                next += 1
+            }
+            i = next
+            continue
+        default:
+            break
+        }
+        i += 1
+    }
+    // Hidden markers never overlap, so at most one starts or ends at a position.
+    var byOpeningEnd: [Int: Int] = [:]
+    var byClosingStart: [Int: Int] = [:]
+    for (index, construct) in constructs.enumerated() {
+        byOpeningEnd[NSMaxRange(construct.opening)] = index
+        if let closing = construct.closing { byClosingStart[closing.location] = index }
+    }
+    return MarkdownSelectionConstructList(constructs: constructs, byOpeningEnd: byOpeningEnd, byClosingStart: byClosingStart)
 }
 
 private func blocksRevealingSyntax(_ blocks: [MarkdownBlock], spans: [MarkdownSpan]) -> Set<Int> {
@@ -240,18 +371,29 @@ enum MarkdownPatterns {
     }
 }
 
+private struct ParsedAnalysis: Sendable {
+    let spans: [MarkdownSpan]
+    let codeRanges: [AnalysisCollector.LocatedCode]
+    let imageEntries: [AnalysisCollector.LocatedImage]
+    let listEntries: [AnalysisCollector.LocatedList]
+    let tableRanges: [AnalysisCollector.Located]
+    let thematicBreakRanges: [AnalysisCollector.Located]
+    let paragraphRanges: [AnalysisCollector.Located]
+}
+
 private struct AnalysisCollector: MarkupWalker {
-    struct Located { let range: NSRange? }
-    struct LocatedCode {
+    struct Located: Sendable { let range: NSRange? }
+    struct LocatedCode: Sendable {
         let range: NSRange?
-        let language: String?
+        let language: String?; let firstLine: String
+        let lineBreaks: Int
     }
-    struct LocatedImage {
+    struct LocatedImage: Sendable {
         let range: NSRange?
         let destination: String?
         let alt: String
     }
-    struct LocatedList {
+    struct LocatedList: Sendable {
         let range: NSRange?
         let checkbox: Checkbox?
     }
@@ -262,13 +404,24 @@ private struct AnalysisCollector: MarkupWalker {
     var tableRanges: [Located] = []
     var thematicBreakRanges: [Located] = []
     var paragraphRanges: [Located] = []
+    var imageDepth = 0
 
     init(locator: SourceLocator) { self.locator = locator }
     mutating func visitCodeBlock(_ node: Markdown.CodeBlock) {
-        codeRanges.append(LocatedCode(range: node.range.flatMap(locator.range), language: node.language))
+        // Not `isNewline`: it also matches form feeds and U+2028, which do not end a line in Markdown.
+        func endsLine(_ character: Character) -> Bool { character == "\n" || character == "\r\n" || character == "\r" }
+        let lineBreaks = node.code.reduce(0) { $0 + (endsLine($1) ? 1 : 0) }
+        codeRanges.append(LocatedCode(range: node.range.flatMap(locator.range), language: node.language,
+                                      firstLine: String(node.code.prefix { !endsLine($0) }), lineBreaks: lineBreaks))
     }
     mutating func visitImage(_ node: Markdown.Image) {
-        imageEntries.append(LocatedImage(range: node.range.flatMap(locator.range), destination: node.source, alt: node.plainText))
+        imageDepth += 1
+        defer { imageDepth -= 1 }
+        // Each alt text walks everything nested in the image, so without a limit deep nesting takes quadratic time.
+        if imageDepth <= 20 {
+            let alt = node.plainText
+            imageEntries.append(LocatedImage(range: node.range.flatMap(locator.inlineRange), destination: node.source, alt: alt))
+        }
         descendInto(node)
     }
     mutating func visitListItem(_ node: Markdown.ListItem) {
@@ -280,30 +433,86 @@ private struct AnalysisCollector: MarkupWalker {
         thematicBreakRanges.append(Located(range: node.range.flatMap(locator.range)))
     }
     mutating func visitParagraph(_ node: Markdown.Paragraph) {
-        paragraphRanges.append(Located(range: node.range.flatMap(locator.range)))
+        let range = node.range.flatMap(locator.range)
+        paragraphRanges.append(Located(range: range))
         descendInto(node)
     }
 }
 
-private func codeContentRange(_ range: NSRange, source: NSString) -> NSRange {
+/// Whether the last line of a fenced block is its closing fence. Indented code has no fence, so it counts as closed.
+private func codeBlockIsClosed(_ range: NSRange, isFenced: Bool, codeLineBreaks: Int, nextBlockLocation: Int?, source: NSString) -> Bool {
+    guard isFenced else { return true }
+    if let nextBlockLocation, NSMaxRange(range) > nextBlockLocation { return false }
+    let fence = source.character(at: range.location)
+    var fenceRun = 0
+    while range.location + fenceRun < NSMaxRange(range), source.character(at: range.location + fenceRun) == fence { fenceRun += 1 }
+    let blanks: Set<unichar> = [0x20, 0x09, 0x0A, 0x0D]
+    var end = NSMaxRange(range)
+    while end > range.location, blanks.contains(source.character(at: end - 1)) { end -= 1 }
+    var start = end
+    while start > range.location, source.character(at: start - 1) == fence { start -= 1 }
+    guard end - start >= fenceRun else { return false }
+    // A code line can look like the closing fence. Only the line after all code lines is the real one.
+    guard sourceLineBreaks(in: NSRange(location: range.location, length: start - range.location), source: source) == codeLineBreaks + 1
+    else { return false }
+    var lineStart = start
+    while lineStart > range.location, ![0x0A, 0x0D].contains(source.character(at: lineStart - 1)) { lineStart -= 1 }
+    guard lineStart > range.location else { return false }
+    return (lineStart..<start).allSatisfy { blanks.contains(source.character(at: $0)) || source.character(at: $0) == 0x3E }
+}
+
+/// The end of the line at `location`, including its line break. `NSString.lineRange` also ends lines at U+2028 and U+0085,
+/// which Markdown treats as text.
+private func markdownLineEnd(from location: Int, in source: NSString) -> Int {
+    var end = location
+    while end < source.length {
+        let character = source.character(at: end)
+        end += 1
+        if character == 0x0A { break }
+        if character == 0x0D {
+            if end < source.length, source.character(at: end) == 0x0A { end += 1 }
+            break
+        }
+    }
+    return end
+}
+
+private func sourceLineBreaks(in range: NSRange, source: NSString) -> Int {
+    var count = 0
+    var index = max(0, range.location)
+    let end = min(source.length, NSMaxRange(range))
+    while index < end {
+        let character = source.character(at: index)
+        if character == 0x0A {
+            count += 1
+        } else if character == 0x0D {
+            count += 1
+            if index + 1 < end, source.character(at: index + 1) == 0x0A { index += 1 }
+        }
+        index += 1
+    }
+    return count
+}
+
+private func codeContentRange(_ range: NSRange, isFenced: Bool, isClosed: Bool, source: NSString) -> NSRange {
     guard range.location >= 0, NSMaxRange(range) <= source.length, range.length > 0 else {
         return NSRange(location: max(0, range.location), length: 0)
     }
     func line(at location: Int) -> NSRange { source.lineRange(for: NSRange(location: location, length: 0)) }
-    let opening = line(at: range.location)
-    let openingText = source.substring(with: opening)
-    guard let fenceCharacter = openingText.first(where: { $0 == "`" || $0 == "~" }),
-        openingText.prefix(while: { $0 == " " || $0 == "\t" }).count <= 3
-    else { return range }
+    let openingEnd = min(markdownLineEnd(from: range.location, in: source), NSMaxRange(range))
+    let openingText = source.substring(with: NSRange(location: range.location, length: openingEnd - range.location))
+    guard isFenced, let fenceCharacter = openingText.first(where: { $0 == "`" || $0 == "~" }) else { return range }
     let fenceRun = openingText.drop(while: { $0 == " " || $0 == "\t" }).prefix(while: { $0 == fenceCharacter }).count
     guard fenceRun >= 3 else { return range }
-    let openingEnd = min(NSMaxRange(opening), NSMaxRange(range))
     var bodyStart = openingEnd
-    if bodyStart <= range.location || source.substring(with: NSRange(location: bodyStart - 1, length: 1)) != "\n" {
+    if bodyStart <= range.location {
         bodyStart = range.location
+    } else {
+        let previous = source.character(at: bodyStart - 1)
+        if previous != 0x0A && previous != 0x0D { bodyStart = range.location }
     }
     var bodyEnd = NSMaxRange(range)
-    if bodyStart < bodyEnd {
+    if isClosed, bodyStart < bodyEnd {
         var lastStart = bodyStart
         var cursor = bodyStart
         while cursor < bodyEnd {

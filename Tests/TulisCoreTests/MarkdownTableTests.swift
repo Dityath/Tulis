@@ -44,7 +44,7 @@ import Testing
     #expect(MarkdownTable(source: "---") == nil)
     #expect(MarkdownTable(source: "| A | B |\n| --- | :x: |") == nil)
     #expect(MarkdownTable(source: "| A | B |\n| --- | --- |\n| only one |") == nil)
-    #expect(MarkdownTable(source: "A | B\n--- | ---\n| incomplete `code | row") == nil)
+    #expect(MarkdownTable(source: "A | B\n--- | ---\n| incomplete `code | row")?.rows == [["incomplete `code", "row"]])
 }
 
 @Test func preservesCRLFUnicodeAndUnchangedSourceExactly() throws {
@@ -61,5 +61,5 @@ import Testing
     let inserted = table.insertRow(at: 0)
     let changed = table.setCell(row: 0, column: 1, text: "left | right")
     #expect(inserted && changed)
-    #expect(table.serialized() == "| A | B |\n| --- | --- |\n|  | left \\| right |")
+    #expect(table.serialized() == "A | B\n--- | ---\n|  | left \\| right |")
 }

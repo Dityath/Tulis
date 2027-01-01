@@ -5,9 +5,13 @@ import TulisCore
 extension MarkdownEditor.Coordinator {
     func importImage(_ data: Data, ext: String, at selection: NSRange) {
         guard !isMarkedTextActive else { return }
-        guard textView != nil else { return }
+        guard let view = textView else { return }
+        view.finishTableCellEditing(keepingSelection: true)
         guard let projection else { return }
-        let sourceRange = sourceRange(forDisplayRange: selection, projection: projection)
+        importImage(data, ext: ext, replacing: sourceRange(forDisplayRange: selection, projection: projection))
+    }
+
+    private func importImage(_ data: Data, ext: String, replacing sourceRange: NSRange) {
         guard let documentURL else {
             let alert = NSAlert(); alert.messageText = "Save this document before adding an image."; alert.addButton(withTitle: "Save…"); alert.addButton(withTitle: "Cancel")
             if presentAlert(alert) == .alertFirstButtonReturn {
@@ -27,6 +31,16 @@ extension MarkdownEditor.Coordinator {
             let asset = try MarkdownAssetStore().importImage(data: data, fileExtension: ext, documentURL: documentURL)
             presentation.invalidateAssets()
             apply(TextEdit(range: sourceRange, replacement: asset.markdown), selection: NSRange(location: sourceRange.location + asset.markdown.utf16.count, length: 0))
+        } catch let error as MarkdownAssetStore.AssetError {
+            let alert = NSAlert()
+            switch error {
+            case .unableToRemoveLocation:
+                alert.messageText = "The photo's location could not be removed, so the photo was not added."
+            default:
+                alert.messageText = "Could not add this image."
+            }
+            alert.informativeText = "The document was left unchanged."
+            _ = presentAlert(alert)
         } catch {
             let alert = NSAlert(); alert.messageText = "Could not add this image."; alert.informativeText = "The document was left unchanged."; _ = presentAlert(alert)
         }
@@ -59,15 +73,14 @@ extension MarkdownEditor.Coordinator {
     }
 
     func completePendingImageImport() {
-        guard let pending = pendingImageImport else { return }
+        guard pendingImageImport != nil else { return }
         guard documentURL != nil, !isMarkedTextActive else { return }
+        textView?.finishTableCellEditing()
+        guard let pending = pendingImageImport else { return }
         pendingImageImport = nil
         pendingImageImportIsUnconfirmed = false
         guard Date().timeIntervalSince(pending.date) < Self.pendingImportLifetime,
-              NSMaxRange(pending.range) <= (source as NSString).length,
-              let projection, let view = textView else { return }
-        // importImage maps display ranges; convert the saved source range back.
-        let display = projection.displayRange(forSourceRange: pending.range) ?? view.selectedRange()
-        importImage(pending.data, ext: pending.ext, at: display)
+              NSMaxRange(pending.range) <= (source as NSString).length, textView != nil else { return }
+        importImage(pending.data, ext: pending.ext, replacing: pending.range)
     }
 }

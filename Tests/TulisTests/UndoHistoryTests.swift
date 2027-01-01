@@ -48,6 +48,12 @@ private struct UndoHarness {
         step { view.insertText(text, replacementRange: NSRange(location: NSNotFound, length: 0)) }
     }
 
+    func press(_ text: String) {
+        undo.groupsByEvent = true
+        view.insertText(text, replacementRange: NSRange(location: NSNotFound, length: 0))
+        RunLoop.main.run(mode: .default, before: .distantPast)
+    }
+
     func undoAll() -> [String] {
         var states = [box.value]
         while undo.canUndo { undo.undo(); states.append(box.value) }
@@ -68,13 +74,13 @@ struct UndoHistoryTests {
         let h = UndoHarness("start")
         var snapshots = [h.box.value]
         for character in ["a", "b", "c", "d"] {
-            h.type(character)
+            h.press(character)
             snapshots.append(h.box.value)
         }
         #expect(snapshots.last == "startabcd")
-        #expect(h.undoAll() == snapshots.reversed())
-        #expect(h.redoAll() == snapshots)
-        #expect(h.undoAll() == snapshots.reversed())
+        #expect(h.undoAll() == ["startabcd", "start"])
+        #expect(h.redoAll() == ["start", "startabcd"])
+        #expect(h.undoAll() == ["startabcd", "start"])
     }
 
     @Test func undoRestoresSelectionBeforeTheEdit() {
@@ -197,12 +203,12 @@ struct UndoHistoryTests {
         let h = UndoHarness(markdown)
         let documentLength = (markdown as NSString).length
         let keystrokes = 50
-        for _ in 0..<keystrokes { h.type("x") }
+        for _ in 0..<keystrokes { h.press("x") }
         #expect(h.box.value == markdown + String(repeating: "x", count: keystrokes))
         #expect(h.coordinator.undoPayloadUTF16Units < 10_000)
         #expect(h.coordinator.undoPayloadUTF16Units * 100 < documentLength * keystrokes)
         h.undo.undo()
-        #expect(h.box.value == markdown + String(repeating: "x", count: keystrokes - 1))
+        #expect(h.box.value == markdown)
     }
 
     @Test func caretMovesBetweenPlainParagraphsDoNotRerender() {

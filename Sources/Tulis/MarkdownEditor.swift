@@ -78,15 +78,47 @@ struct MarkdownEditor: NSViewRepresentable {
         var isMarkedTextActive: Bool { isComposing || markedSourceRange != nil }
         var revealAll = false
         var editingBlockRange: NSRange?
+        /// Set while `editingBlockRange` was opened by typing in the block. The Edit button leaves it nil.
+        var automaticBlock: EditableBlock?
+
+        struct EditableBlock {
+            enum Kind { case code, image, table }
+            let kind: Kind
+            let range: NSRange
+            /// The last caret position that belongs to the block. An unclosed fence also owns the blank lines below it.
+            let end: Int
+        }
 
         var liveCellEdit: (originalRange: NSRange, range: NSRange, revision: UInt64, changed: Bool)?
 
         /// Current range of a table cell session's table, shared with its single undo step.
         final class SessionRange {
             var range: NSRange
+            /// Changes after the first one, which the document counts separately although they share one Undo step.
+            var extraChanges = 0
             init(_ range: NSRange) { self.range = range }
         }
         var liveCellUndoRange: SessionRange?
+
+        final class TypingStep {
+            var range: NSRange
+            var caret: Int
+            var endsInWhitespace: Bool
+            /// See `SessionRange.extraChanges`.
+            var extraChanges = 0
+            init(range: NSRange, caret: Int, endsInWhitespace: Bool) {
+                self.range = range
+                self.caret = caret
+                self.endsInWhitespace = endsInWhitespace
+            }
+        }
+        var typingStep: TypingStep?
+
+        enum CommitUndo {
+            case sourceDiff
+            case typingStart(TypingStep, original: String, replacementLength: Int)
+            case typingExtend(TypingStep, replacementLength: Int)
+        }
 
         /// Shows modal alerts; replaceable so tests never block on a real modal.
         var presentAlert: (NSAlert) -> NSApplication.ModalResponse = { $0.runModal() }
@@ -216,6 +248,7 @@ struct MarkdownEditor: NSViewRepresentable {
             let sourceChanged = value != source
             let urlChanged = newDocumentURL != documentURL
             guard sourceChanged || urlChanged else { return }
+            typingStep = nil
             documentURL = newDocumentURL
             if sourceChanged {
                 textView?.finishTableCellEditing(notify: false)
@@ -223,6 +256,7 @@ struct MarkdownEditor: NSViewRepresentable {
                 liveCellUndoRange = nil
                 if isMarkedTextActive { discardMarkedComposition() }
                 editingBlockRange = nil
+                automaticBlock = nil
                 pendingImageImport = nil
                 pendingImageImportIsUnconfirmed = false
                 pendingSaveImport = nil
@@ -347,9 +381,12 @@ struct MarkdownEditor: NSViewRepresentable {
                 return projection.sourceRange(forDisplayRange: displayRange, affinity: .trailing)
                     ?? NSRange(location: 0, length: 0)
             }
-            let start = projection.sourceRange(forDisplayRange: NSRange(location: displayRange.location, length: 0), affinity: .leading)?.location
+            let mapped = projection.sourceRange(forSelection: displayRange)
+            let start = mapped?.location
+                ?? projection.sourceRange(forDisplayRange: NSRange(location: displayRange.location, length: 0), affinity: .leading)?.location
                 ?? displayRange.location
-            let end = projection.sourceRange(forDisplayRange: NSRange(location: NSMaxRange(displayRange), length: 0), affinity: .trailing).map(NSMaxRange)
+            let end = mapped.map(NSMaxRange)
+                ?? projection.sourceRange(forDisplayRange: NSRange(location: NSMaxRange(displayRange), length: 0), affinity: .trailing).map(NSMaxRange)
                 ?? NSMaxRange(displayRange)
             let sourceLength = (source as NSString).length
             let boundedStart = min(max(0, start), sourceLength)
