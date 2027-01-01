@@ -173,18 +173,14 @@ struct HardeningRelatedCaseTests {
         let changed = [table.setCell(row: 0, column: 0, text: "x `"), table.setCell(row: 0, column: 1, text: "y `")]
         try #require(changed == [true, true])
         let result = table.serialized() + "\n"
-        withKnownIssue("H08a") {
-            #expect(cells(result) == [["A", "B"], ["x `", "y `"]])
-        }
+        #expect(cells(result) == [["A", "B"], ["x `", "y `"]])
     }
 
     // GFM splits cells before it looks for code spans, so an unescaped pipe in code loses the next cell in other readers.
     @Test("H08a: A pipe typed inside a code span is escaped")
     func pipeInCodeSpanIsEscaped() throws {
         let result = try editCell("| A | B |\n| --- | --- |\n| x | y |\n", row: 1, column: 0, text: "`a|b`")
-        withKnownIssue("H08a") {
-            #expect(result == "| A | B |\n| --- | --- |\n| `a\\|b` | y |\n")
-        }
+        #expect(result == "| A | B |\n| --- | --- |\n| `a\\|b` | y |\n")
     }
 
     static let nestedTables: [HardeningNestedTable] = [
@@ -200,33 +196,25 @@ struct HardeningRelatedCaseTests {
         try #require(before.count == after.count)
         before.remove(at: table.editedLine)
         after.remove(at: table.editedLine)
-        withKnownIssue("H08b") {
-            #expect(after == before)
-        }
+        #expect(after == before)
     }
 
     @Test("H08b: Editing a nested table keeps it readable with the new value", arguments: nestedTables)
     func nestedTableStaysReadable(_ table: HardeningNestedTable) throws {
         let result = try editCell(table.document, row: 1, column: 0, text: "one")
-        withKnownIssue("H08b") {
-            #expect(cells(result) == [["A", "B"], ["one", "2"], ["3", "4"]])
-        }
+        #expect(cells(result) == [["A", "B"], ["one", "2"], ["3", "4"]])
     }
 
     @Test("H08b: A nested table with outer pipes is readable")
     func nestedTableWithOuterPipes() {
         let found = cells("- a\n\n  | A | B |\n  | --- | --- |\n  | 1 | 2 |\n")
-        withKnownIssue("H08b") {
-            #expect(found == [["A", "B"], ["1", "2"]])
-        }
+        #expect(found == [["A", "B"], ["1", "2"]])
     }
 
     @Test("H08c: Editing a header keeps the delimiter row and the body byte for byte the same")
     func headerEditKeepsOtherLines() throws {
         let result = try editCell("| Name   | V |\n| :----- | ----: |\n| a      | 1 |\n", row: 0, column: 1, text: "W")
-        withKnownIssue("H08c") {
-            #expect(result.hasSuffix("\n| :----- | ----: |\n| a      | 1 |\n"))
-        }
+        #expect(result.hasSuffix("\n| :----- | ----: |\n| a      | 1 |\n"))
     }
 
     // MARK: H09
