@@ -15,9 +15,7 @@ struct HardeningFenceTests {
         let h = try HardeningEditor(Self.notes, caret: 7)
         h.type("```")
         try #require(h.source == Self.notesWithFence, "\(h.state)")
-        withKnownIssue("H01a") {
-            #expect(h.view.string == Self.notesWithFence, "\(h.state)")
-        }
+        #expect(h.view.string == Self.notesWithFence, "\(h.state)")
     }
 
     @Test("H01a: the language typed after a new fence stays on the fence line")
@@ -26,9 +24,7 @@ struct HardeningFenceTests {
         h.type("```")
         try #require(h.source == Self.notesWithFence, "\(h.state)")
         h.type("swift")
-        withKnownIssue("H01a") {
-            #expect(h.source == "Intro\n\n```swift\n\nAfter one\n\nAfter two", "\(h.state)")
-        }
+        #expect(h.source == "Intro\n\n```swift\n\nAfter one\n\nAfter two", "\(h.state)")
     }
 
     @Test("H01a: Backspace after a new fence deletes one backtick and keeps the text below")
@@ -37,9 +33,7 @@ struct HardeningFenceTests {
         h.type("```")
         try #require(h.source == Self.notesWithFence, "\(h.state)")
         h.command(#selector(NSResponder.deleteBackward(_:)))
-        withKnownIssue("H01a") {
-            #expect(h.source == "Intro\n\n``\n\nAfter one\n\nAfter two", "\(h.state)")
-        }
+        #expect(h.source == "Intro\n\n``\n\nAfter one\n\nAfter two", "\(h.state)")
     }
 
     @Test("H01a: a closed fence is still folded into one code block")
@@ -64,9 +58,7 @@ struct HardeningFenceTests {
         h.command(#selector(NSResponder.insertNewline(_:)))
         try #require(h.source == "```\n", "\(h.state)")
         h.type("f(x)")
-        withKnownIssue("H01b") {
-            #expect(h.source == "```\nf(x)", "\(h.state)")
-        }
+        #expect(h.source == "```\nf(x)", "\(h.state)")
     }
 
     @Test("H01b: brackets typed in a paragraph stay in order")
@@ -80,9 +72,7 @@ struct HardeningFenceTests {
     func imageTypedByHandKeepsPath() throws {
         let h = try HardeningEditor("")
         h.type("![alt](abc.png)")
-        withKnownIssue("H01c") {
-            #expect(h.source == "![alt](abc.png)", "\(h.state)")
-        }
+        #expect(h.source == "![alt](abc.png)", "\(h.state)")
     }
 
     @Test("H01c: a pasted image reference renders as one image block once the caret leaves it")
