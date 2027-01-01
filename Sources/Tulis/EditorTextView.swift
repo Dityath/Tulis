@@ -251,12 +251,13 @@ final class EditorTextView: NSTextView {
 
     override func setMarkedText(_ string: Any, selectedRange: NSRange, replacementRange: NSRange) {
         let value = (string as? NSAttributedString)?.string ?? string as? String
-        if suppressNativeCommit || (value?.isEmpty == true && !isComposingNatively) {
+        if suppressNativeCommit {
             withoutNativeCommit { super.setMarkedText(string, selectedRange: selectedRange, replacementRange: replacementRange) }
             return
         }
         if value?.isEmpty == true {
-            cancelComposition()
+            // Without a composition AppKit would delete the selection, for example when an input method resets itself.
+            if isComposingNatively { cancelComposition() }
             return
         }
         hasPendingMarkedText = true
@@ -268,7 +269,7 @@ final class EditorTextView: NSTextView {
     }
 
     override func unmarkText() {
-        guard hasPendingMarkedText else { super.unmarkText(); return }
+        guard hasPendingMarkedText, !suppressNativeCommit else { super.unmarkText(); return }
         let value = pendingMarkedValue ?? ""
         endNativeComposition()
         handler?.commitMarkedText(value)
@@ -299,8 +300,11 @@ final class EditorTextView: NSTextView {
     }
 
     private func endNativeComposition() {
+        // AppKit may reenter this view while it ends the session. Clear the state first, so that nothing is committed
+        // from there, and again afterwards.
+        hasPendingMarkedText = false
+        pendingMarkedValue = nil
         withoutNativeCommit { super.unmarkText() }
-        // AppKit may reenter setMarkedText("") while finishing the native session, so clear the state afterwards.
         hasPendingMarkedText = false
         pendingMarkedValue = nil
         ignoreStaleMarkedState = true

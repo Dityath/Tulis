@@ -279,6 +279,50 @@ struct HardeningRelatedEditorTests {
         #expect(!h.view.hasMarkedText(), "\(h.state)")
     }
 
+    @Test("H07a: clearing marked text without a composition keeps the selected text")
+    func emptyMarkedTextKeepsSelection() throws {
+        let h = try HardeningEditor("hello world")
+        try h.select(displayed: "world")
+        h.view.setMarkedText("", selectedRange: NSRange(location: 0, length: 0), replacementRange: Self.none)
+        #expect(h.source == "hello world", "\(h.state)")
+        #expect(!h.coordinator.isMarkedTextActive, "\(h.state)")
+    }
+
+    @Test("H07b: a commit that leaves the source unchanged refreshes the screen", arguments: ["hello world", "world"])
+    func unchangedCommitRefreshesScreen(selected: String) throws {
+        let h = try HardeningEditor("hello world")
+        try h.select(displayed: selected)
+        h.view.setMarkedText("か", selectedRange: NSRange(location: 1, length: 0), replacementRange: Self.none)
+        h.view.insertText(selected, replacementRange: Self.none)
+        #expect(h.source == "hello world", "\(h.state)")
+        #expect(h.view.string == "hello world", "\(h.state)")
+        #expect(h.view.selectedRange() == NSRange(location: 11, length: 0), "\(h.state)")
+    }
+
+    @Test("H07: Undo during a composition keeps the caret position for Redo")
+    func redoAfterUndoDuringComposition() throws {
+        let h = try HardeningEditor("hello", caret: 5)
+        h.undoManager.groupsByEvent = true
+        h.event { h.paste(" world") }
+        h.view.setMarkedText("かな", selectedRange: NSRange(location: 2, length: 0), replacementRange: Self.none)
+        h.undoManager.undo()
+        try #require(h.source == "hello", "\(h.state)")
+        h.undoManager.redo()
+        #expect(h.source == "hello world", "\(h.state)")
+        #expect(h.coordinator.sourceSelection == NSRange(location: 11, length: 0), "\(h.state)")
+    }
+
+    @Test("H07: a composition that starts while a cell has unsaved typing lands at the caret")
+    func compositionAfterCellTyping() throws {
+        let h = try HardeningEditor(Self.namedTable)
+        let cell = try h.openCell(row: 1, column: 0)
+        cell.textView.insertText("longer", replacementRange: NSRange(location: 0, length: 3))
+        let target = NSRange(location: try h.displayRange(of: "After").location, length: 0)
+        h.view.setMarkedText("日本", selectedRange: NSRange(location: 2, length: 0), replacementRange: target)
+        h.view.insertText("日本", replacementRange: Self.none)
+        #expect(h.source == "Intro\n\n| Name | Value |\n| --- | --- |\n| longer | data |\n\n日本After\n", "\(h.state)")
+    }
+
     @Test("H07c: after Replace is refused during a composition, the editor is not left in Replace mode")
     func refusedReplaceLeavesEditorUsable() throws {
         let h = try HardeningEditor(Self.blocks, caret: (Self.blocks as NSString).length)

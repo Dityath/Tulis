@@ -13,7 +13,9 @@ extension MarkdownEditor.Coordinator {
     }
 
     func beginMarkedText(replacementRange: NSRange) {
-        guard markedSourceRange == nil, let projection else { return }
+        guard markedSourceRange == nil else { return }
+        textView?.finishTableCellEditing()
+        guard let projection else { return }
         let displayRange = replacementRange.location == NSNotFound ? textView?.selectedRange() ?? NSRange(location: 0, length: 0) : replacementRange
         markedSourceRange = sourceRange(forDisplayRange: displayRange, projection: projection)
         isComposing = true
@@ -23,6 +25,8 @@ extension MarkdownEditor.Coordinator {
         guard let range = markedSourceRange else { return }
         markedSourceRange = nil
         isComposing = false
+        // The screen still shows the marked text, also when the commit leaves the source unchanged.
+        lastRenderKey = nil
         // AppKit unmarks before Undo/Redo runs; the composition is dropped, not committed into history.
         if let manager = textView?.undoManager, manager.isUndoing || manager.isRedoing { return }
         let edit = TextEdit(range: range, replacement: value)
