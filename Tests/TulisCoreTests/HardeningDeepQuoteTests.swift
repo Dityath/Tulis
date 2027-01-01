@@ -18,6 +18,28 @@ struct HardeningDeepQuoteTests {
         }
     }
 
+    @Test("H09: 30,000 nested images are parsed without crashing the process")
+    func deepImagesDoNotCrash() async {
+        await withKnownIssue("H09") {
+            await #expect(processExitsWith: .success) {
+                await MainActor.run {
+                    _ = MarkdownAnalysis(source: String(repeating: "![", count: 30_000) + "x" + String(repeating: "](u)", count: 30_000))
+                }
+            }
+        }
+    }
+
+    @Test("H09: 30,000 nested emphasis levels are parsed without crashing the process")
+    func deepEmphasisDoesNotCrash() async {
+        await withKnownIssue("H09") {
+            await #expect(processExitsWith: .success) {
+                await MainActor.run {
+                    _ = MarkdownAnalysis(source: String(repeating: "*a _b ", count: 15_000) + "x" + String(repeating: " b_ a*", count: 15_000))
+                }
+            }
+        }
+    }
+
     @Test("H09: Twenty nested blockquote levels are still parsed as quotes")
     @MainActor func twentyLevelsAreQuotes() {
         let analysis = MarkdownAnalysis(source: String(repeating: "> ", count: 20) + "deep")

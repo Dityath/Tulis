@@ -12,14 +12,15 @@ enum PhotoImportEntry: String, CaseIterable, Sendable {
 enum PhotoFormat: String, Sendable {
     case jpeg
     case heic
+    case png
 
-    var typeIdentifier: String { self == .jpeg ? "public.jpeg" : "public.heic" }
-    var fileExtension: String { self == .jpeg ? "jpg" : "heic" }
+    var typeIdentifier: String { "public.\(rawValue)" }
+    var fileExtension: String { self == .jpeg ? "jpg" : rawValue }
 
-    /// HEIC needs an HEVC encoder, which not every Mac has; JPEG is always covered.
+    /// HEIC needs an HEVC encoder, which not every Mac has; the others are always covered.
     static var writable: [PhotoFormat] {
         let identifiers = CGImageDestinationCopyTypeIdentifiers() as? [String] ?? []
-        return identifiers.contains(PhotoFormat.heic.typeIdentifier) ? [.jpeg, .heic] : [.jpeg]
+        return identifiers.contains(PhotoFormat.heic.typeIdentifier) ? [.jpeg, .png, .heic] : [.jpeg, .png]
     }
 }
 

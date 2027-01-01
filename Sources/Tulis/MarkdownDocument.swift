@@ -48,14 +48,22 @@ struct MarkdownDocument: FileDocument {
         guard let data = configuration.file.regularFileContents else {
             throw CocoaError(.fileReadCorruptFile)
         }
+        self.init(data: data)
+    }
+
+    init(data: Data) {
         let decoded = TextFileEncoding.decode(data)
         self.text = decoded.text
         self.encodingInfo = EncodingInfo(decoded.encoding)
     }
 
     func fileWrapper(configuration: WriteConfiguration) throws -> FileWrapper {
+        FileWrapper(regularFileWithContents: data())
+    }
+
+    func data() -> Data {
         let encoding = TextFileEncoding.writableEncoding(for: text, preferred: encodingInfo.value)
         encodingInfo.value = encoding
-        return FileWrapper(regularFileWithContents: TextFileEncoding.encode(text, using: encoding))
+        return TextFileEncoding.encode(text, using: encoding)
     }
 }

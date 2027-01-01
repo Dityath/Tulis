@@ -6,11 +6,13 @@ set -euo pipefail
 cd "$(dirname "$0")/.."
 
 BIN_DIR="${1:-$HOME/.local/bin}"
-APP="/Applications/Tulis.app"
+# The overrides let Tests/ScriptTests install into a temporary folder.
+APP="${TULIS_INSTALL_APP:-/Applications/Tulis.app}"
+LSREGISTER="${TULIS_LSREGISTER:-/System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/lsregister}"
 
 scripts/bundle.sh
 ditto build/Tulis.app "$APP"
-/System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/lsregister -f "$APP"
+"$LSREGISTER" -f "$APP"
 
 mkdir -p "$BIN_DIR"
 ln -sf "$APP/Contents/Resources/tulis" "$BIN_DIR/tulis"

@@ -257,5 +257,45 @@ known_issue H12 "tulis: CDPATH does not redirect to another folder" case_cdpath_
 known_issue H12 "tulis: a folder named - resolves to that folder" case_folder_named_dash
 known_issue H12 "tulis: a directory after a new file name leaves no empty file behind" case_later_directory_leaves_no_file
 
+# --- scripts/install.sh: H13 -----------------------------------------------------------------
+
+# Runs a copy of install.sh in a temporary tree, with a stub build and a target inside the case directory.
+run_install() {
+  grep -q TULIS_INSTALL_APP "$root/scripts/install.sh" || return 2
+  local tree="$case_dir/repo"
+  mkdir -p "$tree/scripts" "$tree/build/Tulis.app/Contents/Resources" "$case_dir/bin" || return 2
+  cp "$root/scripts/install.sh" "$tree/scripts/install.sh" || return 2
+  printf '#!/bin/sh\nexit 0\n' > "$tree/scripts/bundle.sh"
+  printf 'new\n' > "$tree/build/Tulis.app/Contents/Resources/tulis"
+  printf '#!/bin/sh\nexit 0\n' > "$case_dir/bin/lsregister"
+  # ditto exists only on macOS; like ditto, this stand-in merges into an existing folder.
+  command -v ditto > /dev/null || printf '#!/bin/sh\nmkdir -p "$2" && cp -R "$1/." "$2/"\n' > "$case_dir/bin/ditto"
+  chmod +x "$tree/scripts/"*.sh "$case_dir/bin/"*
+  ( cd "$tree" && env PATH="$case_dir/bin:$PATH" HOME="$case_dir/home" TULIS_INSTALL_APP="$case_dir/Apps/Tulis.app" \
+      TULIS_LSREGISTER="$case_dir/bin/lsregister" bash scripts/install.sh "$case_dir/links" ) > "$case_dir/stdout" 2> "$case_dir/stderr"
+  status=$?
+}
+
+case_install_fresh() {
+  new_case || return 2
+  mkdir "$case_dir/Apps" || return 2
+  run_install || return 2
+  [[ $status -eq 0 && "$(cat "$case_dir/Apps/Tulis.app/Contents/Resources/tulis")" == "new" ]] || return 1
+  [[ "$(readlink "$case_dir/links/tulis")" == "$case_dir/Apps/Tulis.app/Contents/Resources/tulis" ]]
+}
+
+# A file that the new version no longer has breaks the signature of the installed app.
+case_install_removes_stale_files() {
+  new_case || return 2
+  mkdir -p "$case_dir/Apps/Tulis.app/Contents/Resources" || return 2
+  printf 'old\n' > "$case_dir/Apps/Tulis.app/Contents/Resources/stale.txt" || return 2
+  run_install || return 2
+  [[ $status -eq 0 && "$(cat "$case_dir/Apps/Tulis.app/Contents/Resources/tulis")" == "new" ]] || return 2
+  [[ ! -e "$case_dir/Apps/Tulis.app/Contents/Resources/stale.txt" ]]
+}
+
+check "install: a fresh install copies the app and links the command" case_install_fresh
+known_issue H13 "install: an update leaves no files of the old version behind" case_install_removes_stale_files
+
 printf '\n%d passed, %d known issues, %d failed\n' "$passed" "$known" "$failed"
 [[ $failed -eq 0 ]]
