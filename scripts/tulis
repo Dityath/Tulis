@@ -25,22 +25,41 @@ for arg in "$@"; do
       -*) echo "tulis: unknown option: $arg" >&2; usage >&2; exit 2 ;;
     esac
   fi
-  if [[ -d "$arg" ]]; then
-    echo "tulis: $arg is a directory; Tulis opens files" >&2
-    exit 1
+  if [[ "$arg" != /* ]]; then
+    arg="./$arg"
   fi
-  if [[ ! -e "$arg" ]]; then
-    if [[ ! -d "$(dirname -- "$arg")" ]]; then
-      echo "tulis: no such directory: $(dirname -- "$arg")" >&2
-      exit 1
-    fi
-    : > "$arg"
-  fi
-  # Absolute paths: `open` has no `--`, so a name starting with "-" must not be bare.
-  files+=("$(cd "$(dirname -- "$arg")" && pwd)/$(basename -- "$arg")")
+  files+=("$arg")
 done
 
 if [[ ${#files[@]} -eq 0 ]]; then
   exec open -b "$BUNDLE_ID"
 fi
-exec open -b "$BUNDLE_ID" "${files[@]}"
+
+for path in "${files[@]}"; do
+  if [[ -L "$path" && ! -e "$path" ]]; then
+    echo "tulis: $path is a broken symbolic link" >&2
+    exit 1
+  fi
+  if [[ -d "$path" ]]; then
+    echo "tulis: $path is a directory; Tulis opens files" >&2
+    exit 1
+  fi
+  if [[ ! -e "$path" ]]; then
+    parent=$(dirname -- "$path")
+    if [[ ! -d "$parent" ]]; then
+      echo "tulis: no such directory: $parent" >&2
+      exit 1
+    fi
+  fi
+done
+
+resolved=()
+for path in "${files[@]}"; do
+  if [[ ! -e "$path" ]]; then
+    : > "$path"
+  fi
+  # Absolute paths: `open` has no `--`, so a name starting with "-" must not be bare.
+  resolved+=("$(cd "$(dirname -- "$path")" && pwd)/$(basename -- "$path")")
+done
+
+exec open -b "$BUNDLE_ID" "${resolved[@]}"

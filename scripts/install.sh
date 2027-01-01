@@ -11,7 +11,39 @@ APP="${TULIS_INSTALL_APP:-/Applications/Tulis.app}"
 LSREGISTER="${TULIS_LSREGISTER:-/System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/lsregister}"
 
 scripts/bundle.sh
-ditto build/Tulis.app "$APP"
+
+APP_DIR="$(dirname "$APP")"
+APP_NAME="$(basename "$APP")"
+mkdir -p "$APP_DIR"
+STAGE="$(mktemp -d "$APP_DIR/.tulis-install.XXXXXX")"
+NEW_APP="$STAGE/$APP_NAME"
+OLD_APP="$STAGE/old-$APP_NAME"
+if ! ditto build/Tulis.app "$NEW_APP"; then
+  rm -rf "$STAGE"
+  exit 1
+fi
+
+had_old=false
+if [[ -e "$APP" ]]; then
+  if ! mv "$APP" "$OLD_APP"; then
+    rm -rf "$STAGE"
+    exit 1
+  fi
+  had_old=true
+fi
+
+if ! mv "$NEW_APP" "$APP"; then
+  if [[ "$had_old" == true ]]; then
+    if ! mv "$OLD_APP" "$APP"; then
+      echo "install: could not restore $APP; it is at $OLD_APP" >&2
+      exit 1
+    fi
+  fi
+  rm -rf "$STAGE"
+  exit 1
+fi
+rm -rf "$STAGE"
+
 "$LSREGISTER" -f "$APP"
 
 mkdir -p "$BIN_DIR"

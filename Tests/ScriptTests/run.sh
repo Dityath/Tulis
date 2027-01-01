@@ -249,13 +249,13 @@ check "tulis: a symlink to an existing file opens it without changing it" case_s
 
 check "tulis: an existing file keeps its content when a later option is invalid" case_existing_file_survives_invalid_option
 
-known_issue H12 "tulis: a dangling symlink is rejected and left alone" case_dangling_symlink_creates_nothing
-known_issue H12 "tulis: an invalid option after a file name leaves no empty file behind" case_invalid_option_after_file_leaves_no_file
-known_issue H12 "tulis: CDPATH does not turn the path into two lines" case_cdpath_gives_one_path
-known_issue H12 "tulis: a folder named -L resolves to that folder" case_dash_folder_resolves_inside_it
-known_issue H12 "tulis: CDPATH does not redirect to another folder" case_cdpath_does_not_redirect
-known_issue H12 "tulis: a folder named - resolves to that folder" case_folder_named_dash
-known_issue H12 "tulis: a directory after a new file name leaves no empty file behind" case_later_directory_leaves_no_file
+check "tulis: a dangling symlink is rejected and left alone" case_dangling_symlink_creates_nothing
+check "tulis: an invalid option after a file name leaves no empty file behind" case_invalid_option_after_file_leaves_no_file
+check "tulis: CDPATH does not turn the path into two lines" case_cdpath_gives_one_path
+check "tulis: a folder named -L resolves to that folder" case_dash_folder_resolves_inside_it
+check "tulis: CDPATH does not redirect to another folder" case_cdpath_does_not_redirect
+check "tulis: a folder named - resolves to that folder" case_folder_named_dash
+check "tulis: a directory after a new file name leaves no empty file behind" case_later_directory_leaves_no_file
 
 # --- scripts/install.sh: H13 -----------------------------------------------------------------
 
@@ -295,7 +295,7 @@ case_install_removes_stale_files() {
 }
 
 check "install: a fresh install copies the app and links the command" case_install_fresh
-known_issue H13 "install: an update leaves no files of the old version behind" case_install_removes_stale_files
+check "install: an update leaves no files of the old version behind" case_install_removes_stale_files
 
 printf '\n%d passed, %d known issues, %d failed\n' "$passed" "$known" "$failed"
 [[ $failed -eq 0 ]]

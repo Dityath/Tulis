@@ -132,6 +132,16 @@ final class EditorPresentation {
     private static let statTTL: TimeInterval = 1
     nonisolated private static let maxImageBytes = 50 * 1024 * 1024
     nonisolated private static let maxThumbnailPixels = 1400
+    nonisolated private static let decodableImageTypes: Set<String> = [
+        "public.png",
+        "public.jpeg",
+        "com.compuserve.gif",
+        "public.tiff",
+        "public.heic",
+        "public.heif",
+        "org.webmproject.webp",
+        "com.microsoft.bmp",
+    ]
     private static let thematicBreakImage = NSImage(size: NSSize(width: 680, height: 1), flipped: false) { rect in
         NSColor.separatorColor.setFill()
         rect.fill()
@@ -582,6 +592,8 @@ final class EditorPresentation {
     nonisolated private static func decodeImage(url: URL) -> DecodedImage? {
         let options = [kCGImageSourceCreateThumbnailFromImageAlways: true, kCGImageSourceThumbnailMaxPixelSize: maxThumbnailPixels, kCGImageSourceCreateThumbnailWithTransform: true] as CFDictionary
         guard let source = CGImageSourceCreateWithURL(url as CFURL, nil),
+              let rawType = CGImageSourceGetType(source),
+              decodableImageTypes.contains(rawType as String),
               let image = CGImageSourceCreateThumbnailAtIndex(source, 0, options) else { return nil }
         return DecodedImage(value: image)
     }

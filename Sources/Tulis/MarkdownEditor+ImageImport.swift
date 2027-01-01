@@ -27,6 +27,16 @@ extension MarkdownEditor.Coordinator {
             let asset = try MarkdownAssetStore().importImage(data: data, fileExtension: ext, documentURL: documentURL)
             presentation.invalidateAssets()
             apply(TextEdit(range: sourceRange, replacement: asset.markdown), selection: NSRange(location: sourceRange.location + asset.markdown.utf16.count, length: 0))
+        } catch let error as MarkdownAssetStore.AssetError {
+            let alert = NSAlert()
+            switch error {
+            case .unableToRemoveLocation:
+                alert.messageText = "The photo's location could not be removed, so the photo was not added."
+            default:
+                alert.messageText = "Could not add this image."
+            }
+            alert.informativeText = "The document was left unchanged."
+            _ = presentAlert(alert)
         } catch {
             let alert = NSAlert(); alert.messageText = "Could not add this image."; alert.informativeText = "The document was left unchanged."; _ = presentAlert(alert)
         }
