@@ -13,7 +13,9 @@ extension MarkdownEditor.Coordinator {
     }
 
     func beginMarkedText(replacementRange: NSRange) {
-        guard markedSourceRange == nil, let projection else { return }
+        guard markedSourceRange == nil else { return }
+        textView?.finishTableCellEditing(keepingSelection: replacementRange.location != NSNotFound)
+        guard let projection else { return }
         let displayRange = replacementRange.location == NSNotFound ? textView?.selectedRange() ?? NSRange(location: 0, length: 0) : replacementRange
         markedSourceRange = sourceRange(forDisplayRange: displayRange, projection: projection)
         isComposing = true
@@ -23,6 +25,8 @@ extension MarkdownEditor.Coordinator {
         guard let range = markedSourceRange else { return }
         markedSourceRange = nil
         isComposing = false
+        // The screen still shows the marked text, also when the commit leaves the source unchanged.
+        lastRenderKey = nil
         // AppKit unmarks before Undo/Redo runs; the composition is dropped, not committed into history.
         if let manager = textView?.undoManager, manager.isUndoing || manager.isRedoing { return }
         let edit = TextEdit(range: range, replacement: value)
@@ -70,7 +74,7 @@ extension MarkdownEditor.Coordinator {
         if isCancellingMarkedText { return false }
         guard !isApplyingProjection, !isComposing else { return isComposing }
         guard let replacement = replacementString else { return false }
-        self.textView?.finishTableCellEditing()
+        self.textView?.finishTableCellEditing(keepingSelection: true)
         guard let projection else { return false }
         let sourceRange = sourceRange(forDisplayRange: affectedCharRange, projection: projection)
         apply(TextEdit(range: sourceRange, replacement: replacement),
@@ -84,7 +88,7 @@ extension MarkdownEditor.Coordinator {
         guard !isApplyingProjection, !isComposing else { return isComposing }
         guard let replacements = replacementStrings, replacements.count >= affectedRanges.count else { return false }
         guard !affectedRanges.isEmpty else { return false }
-        self.textView?.finishTableCellEditing()
+        self.textView?.finishTableCellEditing(keepingSelection: true)
         guard let projection else { return false }
         var pairs: [(range: NSRange, replacement: String)] = []
         for (index, value) in affectedRanges.enumerated() {
@@ -119,11 +123,13 @@ extension MarkdownEditor.Coordinator {
 
     func replaceSource(_ range: NSRange, _ replacement: String, expectedRevision: UInt64) {
         // Renderer callbacks carry source ranges captured from this render.
+        guard expectedRevision == sourceRevision || expectedRevision == liveCellEdit?.revision else { return }
+        textView?.publishActiveTableCell()
         // A table rendered before the open cell was typed into would overwrite that typing.
         let isStaleTable = expectedRevision != sourceRevision && range == liveCellEdit?.originalRange
-        let mappedRange = isStaleTable ? nil : blockRange(range, from: expectedRevision)
+        guard !isStaleTable, let targetRange = blockRange(range, from: expectedRevision) else { return }
         textView?.finishTableCellEditing()
-        guard let targetRange = mappedRange, let projection, projection.analysis.source == source,
+        guard let projection, projection.analysis.source == source,
               targetRange.location >= 0, targetRange.length >= 0, NSMaxRange(targetRange) <= (source as NSString).length else { return }
         let postEditLength = (source as NSString).length - targetRange.length + replacement.utf16.count
         let updatedSelection: NSRange
@@ -148,7 +154,7 @@ extension MarkdownEditor.Coordinator {
     }
 
     func handleInsert(_ value: String, replacementRange: NSRange) -> Bool {
-        textView?.finishTableCellEditing()
+        textView?.finishTableCellEditing(keepingSelection: replacementRange.location != NSNotFound)
         guard !isComposing, let projection else { return false }
         let selection = replacementRange.location == NSNotFound ? sourceSelection : sourceRange(forDisplayRange: replacementRange, projection: projection)
         if let range = editingBlockRange, selection.location >= range.location, NSMaxRange(selection) <= NSMaxRange(range) {

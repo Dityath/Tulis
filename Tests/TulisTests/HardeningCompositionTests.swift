@@ -20,27 +20,21 @@ struct HardeningCompositionTests {
     @Test("H07a: clearing the marked text ends the composition")
     func emptyMarkedTextEndsComposition() throws {
         let h = try clearedComposition()
-        withKnownIssue("H07a") {
-            #expect(!h.coordinator.isMarkedTextActive, "\(h.state)")
-        }
+        #expect(!h.coordinator.isMarkedTextActive, "\(h.state)")
     }
 
     @Test("H07a: Backspace after clearing the marked text deletes from the source")
     func backspaceAfterEmptyMarkedTextEditsSource() throws {
         let h = try clearedComposition()
         h.command(#selector(NSResponder.deleteBackward(_:)))
-        withKnownIssue("H07a") {
-            #expect(h.source == "hello worl", "\(h.state)")
-        }
+        #expect(h.source == "hello worl", "\(h.state)")
     }
 
     @Test("H07a: Backspace after clearing the marked text leaves the screen equal to the source")
     func screenMatchesSourceAfterEmptyMarkedText() throws {
         let h = try clearedComposition()
         h.command(#selector(NSResponder.deleteBackward(_:)))
-        withKnownIssue("H07a") {
-            #expect(h.view.string == h.source, "\(h.state)")
-        }
+        #expect(h.view.string == h.source, "\(h.state)")
     }
 
     @Test("H07a: a composition committed with unmarkText can be deleted with Backspace")
@@ -60,9 +54,7 @@ struct HardeningCompositionTests {
         h.view.setMarkedText("日本", selectedRange: NSRange(location: 2, length: 0), replacementRange: Self.none)
         h.view.insertText("日本", replacementRange: Self.none)
         #expect(h.source == "hello 日本", "\(h.state)")
-        withKnownIssue("H07b") {
-            #expect(!h.view.hasMarkedText(), "\(h.state)")
-        }
+        #expect(!h.view.hasMarkedText(), "\(h.state)")
     }
 
     @Test("H07b: characters typed after a CJK commit through insertText are kept")
@@ -72,9 +64,7 @@ struct HardeningCompositionTests {
         h.view.insertText("日本", replacementRange: Self.none)
         h.insert("!")
         h.insert("?")
-        withKnownIssue("H07b") {
-            #expect(h.source == "hello 日本!?", "\(h.state)")
-        }
+        #expect(h.source == "hello 日本!?", "\(h.state)")
     }
 
     @Test("H07b: a dead-key accent followed by more typing keeps the letters in order")
@@ -83,9 +73,7 @@ struct HardeningCompositionTests {
         h.view.setMarkedText("´", selectedRange: NSRange(location: 1, length: 0), replacementRange: Self.none)
         h.view.insertText("é", replacementRange: Self.none)
         h.insert("s")
-        withKnownIssue("H07b") {
-            #expect(h.source == "cafés", "\(h.state)")
-        }
+        #expect(h.source == "cafés", "\(h.state)")
     }
 
     @Test("H07b: a composition committed with unmarkText is not doubled by AppKit's echo and typing continues")
@@ -106,9 +94,7 @@ struct HardeningCompositionTests {
         try #require(h.view.hasMarkedText(), "\(h.state)")
         h.coordinator.beginFindReplacement()
         h.coordinator.endFindReplacement()
-        withKnownIssue("H07c") {
-            #expect(h.source == Self.blocks, "\(h.state)")
-        }
+        #expect(h.source == Self.blocks, "\(h.state)")
     }
 
     @Test("H07c: Find and Replace without a composition replaces the match and keeps tables and formatting")

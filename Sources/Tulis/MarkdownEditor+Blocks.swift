@@ -49,11 +49,22 @@ extension MarkdownEditor.Coordinator {
         // cell editor ends so saves never rebuild the active native control.
     }
 
-    func finishTableCellEditing() {
+    func finishTableCellEditing(keepingSelection: Bool = false) {
         guard let edit = liveCellEdit else { return }
+        var selection = NSRange(location: NSMaxRange(edit.range), length: 0)
+        if keepingSelection {
+            // The projection is from before the cell was typed into, and so are its source positions.
+            func moved(_ position: Int) -> Int {
+                if position <= edit.originalRange.location { return position }
+                return max(NSMaxRange(edit.range), position + edit.range.length - edit.originalRange.length)
+            }
+            let previous = sourceSelection
+            let start = moved(previous.location)
+            selection = NSRange(location: start, length: max(0, moved(NSMaxRange(previous)) - start))
+        }
         liveCellEdit = nil
         liveCellUndoRange = nil
-        refresh(preserving: NSRange(location: NSMaxRange(edit.range), length: 0))
+        refresh(preserving: selection)
     }
 
     func blockRange(_ range: NSRange, from revision: UInt64) -> NSRange? {

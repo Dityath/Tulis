@@ -78,6 +78,69 @@ struct HardeningTableCellTests {
         #expect(h.source == Self.namedTable.replacingOccurrences(of: "| old |", with: "| longer |"), "\(h.state)")
     }
 
+    // The caret is in the first paragraph, so its syntax is visible. It must stay visible until the edit is mapped.
+    nonisolated static let editsNextToVisibleSyntax: [(source: String, typed: String, target: String, new: String, expected: String)] = [
+        ("**Intro**\n\n| A | B |\n| --- | --- |\n| old | data |\n\nAfter", "longer", "After", "Later",
+         "**Intro**\n\n| A | B |\n| --- | --- |\n| longer | data |\n\nLater"),
+        ("**Intro**\n\n| A | B |\n| --- | --- |\n| old | data |\n\nAfter", "longer", "Intro", "Start",
+         "**Start**\n\n| A | B |\n| --- | --- |\n| longer | data |\n\nAfter"),
+        ("[click](https://example.com)\n\n| A | B |\n| --- | --- |\n| old | 2 |\n\nEnd of note", "", "End", "Fin",
+         "[click](https://example.com)\n\n| A | B |\n| --- | --- |\n| old | 2 |\n\nFin of note"),
+        ("# Title\n\n| A | B |\n| --- | --- |\n| old | 2 |\n\nEnd", "x", "End", "Fin",
+         "# Title\n\n| A | B |\n| --- | --- |\n| x | 2 |\n\nFin"),
+    ]
+
+    @Test("H03: a replacement next to visible syntax lands on its target while a cell is open", arguments: editsNextToVisibleSyntax)
+    func replacementNextToVisibleSyntax(source: String, typed: String, target: String, new: String, expected: String) throws {
+        let h = try HardeningEditor(source, caret: 2)
+        let cell = try h.openCell(row: 1, column: 0)
+        if !typed.isEmpty { cell.textView.insertText(typed, replacementRange: NSRange(location: 0, length: 3)) }
+        _ = h.view.shouldChangeText(in: try h.displayRange(of: target), replacementString: new)
+        #expect(h.source == expected, "\(h.state)")
+    }
+
+    @Test("H03: text added at the end of the note while a cell is open stays at the end")
+    func insertionAtEndNextToVisibleSyntax() throws {
+        let h = try HardeningEditor("**Intro**\n\n| A | B |\n| --- | --- |\n| old | 2 |\n\nAfter", caret: 0)
+        _ = try h.openCell(row: 1, column: 0)
+        _ = h.view.shouldChangeText(in: NSRange(location: h.view.string.utf16.count, length: 0), replacementString: "!")
+        #expect(h.source == "**Intro**\n\n| A | B |\n| --- | --- |\n| old | 2 |\n\nAfter!", "\(h.state)")
+    }
+
+    @Test("H03: an image that waited for a save lands at its source position, before the syntax")
+    func deferredImportBeforeSyntax() throws {
+        let folder = try HardeningFolder()
+        defer { folder.remove() }
+        let h = try HardeningEditor("**Intro**\n\n| A | B |\n| --- | --- |\n| old | 2 |\n", caret: 0, documentURL: folder.document)
+        _ = try h.openCell(row: 1, column: 0)
+        h.coordinator.pendingImageImport = (HardeningImages.png, "png", NSRange(location: 0, length: 0), Date())
+        h.coordinator.completePendingImageImport()
+        #expect(h.source == "![](note.assets/note-image.png)**Intro**\n\n| A | B |\n| --- | --- |\n| old | 2 |\n", "\(h.state)")
+    }
+
+    @Test("H03: ticking a checkbox commits an unfinished composition in the cell first")
+    func checkboxDuringCellComposition() throws {
+        let source = Self.namedTable + "\n- [ ] task\n"
+        let h = try HardeningEditor(source)
+        let revision = h.coordinator.sourceRevision
+        let cell = try h.openCell(row: 1, column: 0)
+        cell.textView.setMarkedText("日本語です", selectedRange: NSRange(location: 5, length: 0), replacementRange: NSRange(location: 0, length: 3))
+        h.coordinator.replaceSource((source as NSString).range(of: "[ ]"), "[x]", expectedRevision: revision)
+        let expected = source.replacingOccurrences(of: "| old |", with: "| 日本語です |").replacingOccurrences(of: "[ ]", with: "[x]")
+        #expect(h.source == expected, "\(h.state)")
+    }
+
+    @Test("H03: a stale table cannot overwrite an unfinished composition in the cell")
+    func staleTableDuringCellComposition() throws {
+        let h = try HardeningEditor(Self.namedTable)
+        let revision = h.coordinator.sourceRevision
+        let table = try #require(MarkdownAnalysis(source: Self.namedTable).tables.first?.range)
+        let cell = try h.openCell(row: 1, column: 0)
+        cell.textView.setMarkedText("日本", selectedRange: NSRange(location: 2, length: 0), replacementRange: NSRange(location: 0, length: 3))
+        h.coordinator.replaceSource(table, "| stale |\n| --- |", expectedRevision: revision)
+        #expect(h.source == Self.namedTable.replacingOccurrences(of: "| old |", with: "| 日本 |"), "\(h.state)")
+    }
+
     @Test("H03: typing in the note while a cell is open closes the cell and keeps both edits")
     func typingInNoteClosesCellAndKeepsBoth() throws {
         let h = try HardeningEditor(Self.smallTable)
