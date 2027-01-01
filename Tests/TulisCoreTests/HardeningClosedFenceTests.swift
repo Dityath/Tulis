@@ -179,12 +179,17 @@ extension HardeningClosedFenceTests {
         let smallSource = source(500), largeSource = source(2000)
         let small = MarkdownAnalysis(source: smallSource), large = MarkdownAnalysis(source: largeSource)
         let selection = NSRange(location: 0, length: 0)
-        // Other tests run at the same time, so only the fastest run says something about the cost.
+        // Other tests run at the same time, so this measures the CPU time of this thread instead of elapsed time.
+        func cpuMilliseconds() -> Double {
+            var time = timespec()
+            clock_gettime(CLOCK_THREAD_CPUTIME_ID, &time)
+            return Double(time.tv_sec) * 1_000 + Double(time.tv_nsec) / 1_000_000
+        }
         func milliseconds(_ analysis: MarkdownAnalysis) -> Double {
             (0..<8).map { _ in
-                let start = DispatchTime.now().uptimeNanoseconds
+                let start = cpuMilliseconds()
                 _ = MarkdownProjection(analysis: analysis, selection: selection, explicitBlockEditing: true)
-                return Double(DispatchTime.now().uptimeNanoseconds - start) / 1_000_000
+                return cpuMilliseconds() - start
             }.min() ?? 0
         }
         let smallTime = max(milliseconds(small), 0.001)
