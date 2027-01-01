@@ -126,11 +126,11 @@ struct HardeningEditor {
         cell.textView.insertText(text, replacementRange: NSRange(location: cell.textView.string.utf16.count, length: 0))
     }
 
-    /// Runs `body` as one undo step. Only valid after `undoManager.groupsByEvent = false`.
-    func step(_ body: () throws -> Void) rethrows {
-        undoManager.beginUndoGrouping()
-        defer { undoManager.endUndoGrouping() }
+    /// Runs `body` as one user event. The end of an event-loop turn is what closes an undo group in the app;
+    /// opening a group by hand would leave an empty undo step behind whenever `body` registers nothing.
+    func event(_ body: () throws -> Void) rethrows {
         try body()
+        RunLoop.main.run(mode: .default, before: .distantPast)
     }
 }
 

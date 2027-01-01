@@ -36,13 +36,26 @@ struct HardeningTableCellTests {
         cell.textView.insertText("longer", replacementRange: NSRange(location: 0, length: 3))
         try #require(h.source == "Intro\n\n| Name | Value |\n| --- | --- |\n| longer | data |\n\nAfter\n", "\(h.state)")
 
-        // AppKit routes a text drop through this delegate call, not through insertText.
-        _ = h.coordinator.textView(h.view, shouldChangeTextIn: NSRange(location: 0, length: 0), replacementString: "HEADER ")
+        // A text drop asks the text view, not insertText; the view picks the delegate method that AppKit really uses.
+        _ = h.view.shouldChangeText(in: NSRange(location: 0, length: 0), replacementString: "HEADER ")
         try #require(h.source.hasPrefix("HEADER Intro\n\n"), "\(h.state)")
 
         try h.continueTyping(inCellRow: 1, column: 0, "!")
         withKnownIssue("H03") {
             #expect(h.source == "HEADER Intro\n\n| Name | Value |\n| --- | --- |\n| longer! | data |\n\nAfter\n", "\(h.state)")
+        }
+    }
+
+    @Test("H03: undoing a text insertion made while a cell had unsaved typing restores the original note")
+    func undoAfterInsertionDuringCellEdit() throws {
+        let h = try HardeningEditor(Self.namedTable)
+        let cell = try h.openCell(row: 1, column: 0)
+        cell.textView.insertText("longer", replacementRange: NSRange(location: 0, length: 3))
+        _ = h.view.shouldChangeText(in: NSRange(location: 0, length: 0), replacementString: "HEADER ")
+        try h.continueTyping(inCellRow: 1, column: 0, "!")
+        h.undoAll()
+        withKnownIssue("H03") {
+            #expect(h.source == Self.namedTable, "\(h.state)")
         }
     }
 

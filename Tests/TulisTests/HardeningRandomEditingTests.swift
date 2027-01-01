@@ -3,10 +3,10 @@ import Testing
 import TulisCore
 @testable import Tulis
 
-/// Operation families that reproduce known audit issues. The random editing test leaves
-/// them out by default; add one to `HardeningRandomEditingTests.enabledIssues` once its fix lands.
+/// Operation families that reproduce known audit issues. An open one runs on its own as a known issue until its fix
+/// lands; then remove it from `HardeningRandomEditingTests.openIssues`, which also adds it to the regular run.
 enum HardeningRandomIssue: String, CaseIterable, Sendable {
-    /// Fences and image references typed key by key. While disabled, any step that forms a ``` run is undone.
+    /// Fences and image references typed key by key. While disabled, any step that forms a code block is undone.
     case h01TypedBlocks
     /// Underline and Align Center on a selection.
     case h02AttributeCommands
@@ -26,7 +26,7 @@ enum HardeningRandomIssue: String, CaseIterable, Sendable {
     case h10CRLF
 }
 
-/// SplitMix64, so a seed replays the same operations on every machine and Swift version.
+/// SplitMix64, so a seed gives the same numbers on every machine. Up and Down still depend on the text layout.
 struct HardeningRandom {
     private var state: UInt64
     init(seed: UInt64) { state = seed }
@@ -108,6 +108,13 @@ private enum HardeningRandomOperation: CustomStringConvertible {
     var isUndo: Bool {
         if case .undo = self { return true }
         return false
+    }
+
+    var mustKeepSource: Bool {
+        switch self {
+        case .move, .click, .select, .underline, .alignCenter: true
+        default: false
+        }
     }
 }
 
@@ -214,56 +221,55 @@ private struct HardeningRandomSession {
         switch operation {
         case .undo:
             if h.undoManager.canUndo { h.undoManager.undo() }
-        case .type(let text): h.step { h.insert(text) }
-        case .newline: h.step { h.command(#selector(NSResponder.insertNewline(_:))) }
-        case .backspace: h.step { h.command(#selector(NSResponder.deleteBackward(_:))) }
-        case .move(let arrow): h.step { h.command(arrow.selector) }
-        case .click(let location): h.step { h.view.setSelectedRange(NSRange(location: location, length: 0)) }
-        case .select(let range): h.step { h.view.setSelectedRange(range) }
+        case .type(let text): h.event { h.insert(text) }
+        case .newline: h.event { h.command(#selector(NSResponder.insertNewline(_:))) }
+        case .backspace: h.event { h.command(#selector(NSResponder.deleteBackward(_:))) }
+        case .move(let arrow): h.event { h.command(arrow.selector) }
+        case .click(let location): h.event { h.view.setSelectedRange(NSRange(location: location, length: 0)) }
+        case .select(let range): h.event { h.view.setSelectedRange(range) }
         case .cell(let table, let row, let column, let text):
-            h.step {
+            h.event {
                 h.view.beginTableCellEditing(sourceLocation: table, row: row, column: column)
                 guard let cell = h.view.activeTableCell else { return }
                 h.typeAtEnd(of: cell, text)
                 h.view.finishTableCellEditing()
             }
-        case .typedBlock(let text): h.step { h.type(text) }
+        case .typedBlock(let text): h.event { h.type(text) }
         case .underline(let range):
-            h.step {
+            h.event {
                 h.view.setSelectedRange(range)
                 h.view.underline(nil)
             }
         case .alignCenter(let range):
-            h.step {
+            h.event {
                 h.view.setSelectedRange(range)
                 h.view.alignCenter(nil)
             }
         case .outsideEditDuringCell(let table, let row, let column, let text, let insertion, let at):
-            h.step {
+            h.event {
                 h.view.beginTableCellEditing(sourceLocation: table, row: row, column: column)
                 guard let cell = h.view.activeTableCell else { return }
                 h.typeAtEnd(of: cell, text)
-                _ = h.coordinator.textView(h.view, shouldChangeTextIn: NSRange(location: min(at, h.view.string.utf16.count), length: 0),
-                                           replacementString: insertion)
+                _ = h.view.shouldChangeText(in: NSRange(location: min(at, h.view.string.utf16.count), length: 0), replacementString: insertion)
                 if let open = h.view.activeTableCell { h.typeAtEnd(of: open, text) }
                 h.view.finishTableCellEditing()
             }
-        case .forwardDelete: h.step { h.command(#selector(NSResponder.deleteForward(_:))) }
-        case .indent: h.step { h.command(#selector(NSResponder.insertTab(_:))) }
-        case .outdent: h.step { h.command(#selector(NSResponder.insertBacktab(_:))) }
+        case .forwardDelete: h.event { h.command(#selector(NSResponder.deleteForward(_:))) }
+        case .indent: h.event { h.command(#selector(NSResponder.insertTab(_:))) }
+        case .outdent: h.event { h.command(#selector(NSResponder.insertBacktab(_:))) }
         case .compose(let reading, let commit):
-            h.step {
+            h.event {
                 h.view.setMarkedText(reading, selectedRange: NSRange(location: reading.utf16.count, length: 0), replacementRange: none)
                 h.view.insertText(commit, replacementRange: none)
             }
         case .clearMarkedTextThenBackspace:
-            h.step {
+            h.event {
                 h.view.setMarkedText("k", selectedRange: NSRange(location: 1, length: 0), replacementRange: none)
                 h.view.setMarkedText("", selectedRange: NSRange(location: 0, length: 0), replacementRange: none)
                 h.command(#selector(NSResponder.deleteBackward(_:)))
             }
         case .replaceDuringComposition:
-            h.step {
+            h.event {
                 h.view.setMarkedText("かな", selectedRange: NSRange(location: 2, length: 0), replacementRange: none)
                 h.coordinator.beginFindReplacement()
                 h.coordinator.endFindReplacement()
@@ -276,7 +282,14 @@ private struct HardeningRandomSession {
 @MainActor
 @Suite("Hardening: random editing through the editor", .serialized)
 struct HardeningRandomEditingTests {
-    static let enabledIssues: Set<HardeningRandomIssue> = []
+    /// Issues that this test detects and whose fix has not landed yet. The other families always take part: their bugs
+    /// keep source, screen and history consistent, so only the dedicated tests can see them.
+    nonisolated static let openIssues: [HardeningRandomIssue] = [
+        .h01TypedBlocks, .h02AttributeCommands, .h03OutsideEditDuringCell, .h04ForwardDelete, .h07Composition,
+    ]
+    /// Undo after a composition raises an exception that would end the whole test run (H07b), so H07 joins only once it is fixed.
+    nonisolated static let openIssuesToConfirm = openIssues.filter { $0 != .h07Composition }
+    nonisolated static let seeds: [UInt64] = [1, 2027, 0x7475_6C69_73]
     static let operationCount = 300
 
     static func startText(for issues: Set<HardeningRandomIssue>) -> String {
@@ -286,50 +299,120 @@ struct HardeningRandomEditingTests {
         return text
     }
 
-    @Test("Random editing keeps the source equal to the binding, and undoing everything restores the start",
-          arguments: [UInt64(1), 2027, 0x7475_6C69_73])
+    @Test("Random editing keeps screen, source and binding consistent, and Undo returns to earlier states", arguments: seeds)
     func randomEditingStaysConsistent(seed: UInt64) throws {
-        let issues = Self.enabledIssues
+        let fixed = Set(HardeningRandomIssue.allCases).subtracting(Self.openIssues)
+        let problem = try firstProblem(seed: seed, issues: fixed)
+        #expect(problem == nil)
+    }
+
+    @Test("Random editing that includes an open issue still finds it", arguments: openIssuesToConfirm)
+    func randomEditingFindsOpenIssue(_ issue: HardeningRandomIssue) throws {
+        let fixed = Set(HardeningRandomIssue.allCases).subtracting(Self.openIssues)
+        var problem: String?
+        for seed in Self.seeds + Array(10..<20) where problem == nil {
+            problem = try firstProblem(seed: seed, issues: fixed.union([issue]))
+        }
+        withKnownIssue(Comment(rawValue: issue.rawValue)) {
+            #expect(problem == nil)
+        }
+    }
+
+    /// Runs one random session and describes the first broken rule, or returns nil.
+    private func firstProblem(seed: UInt64, issues: Set<HardeningRandomIssue>) throws -> String? {
         let start = Self.startText(for: issues)
         let h = try HardeningEditor(start)
-        h.undoManager.groupsByEvent = false
+        h.undoManager.groupsByEvent = true
+        h.event {}
         var session = HardeningRandomSession(editor: h, issues: issues, random: HardeningRandom(seed: seed))
         var trace: [String] = []
-        func report(_ problem: String) -> Comment {
+        // The source before each step that changed it. Undo may join typing steps, but only ever returns to one of these.
+        var earlier: [String] = []
+
+        func report(_ problem: String) -> String {
             let enabled = issues.map(\.rawValue).sorted().joined(separator: ", ")
-            return "\(problem)\nseed \(seed), enabled issues [\(enabled)]\n\(h.state)\noperations:\n\(trace.joined(separator: "\n"))"
+            return "\(problem)\nseed \(seed), enabled issues [\(enabled)]\n\(h.state)\nlast operations:\n\(trace.suffix(12).joined(separator: "\n"))"
+        }
+        func inconsistency() -> String? {
+            if h.source != h.box.value { return "the coordinator source and the binding differ" }
+            if h.source.contains("\u{FFFC}") { return "an attachment character reached the source" }
+            if h.coordinator.isMarkedTextActive { return "a composition is still active" }
+            guard let projection = h.coordinator.projection else { return "there is no projection" }
+            if projection.analysis.source != h.source { return "the projection was made from another source" }
+            if h.view.string != projection.string { return "the screen does not show the projection" }
+            return nil
+        }
+        func undoOnce() -> String? {
+            let before = h.source
+            h.undoManager.undo()
+            if h.source == before { return "Undo changed nothing" }
+            while let state = earlier.popLast() { if state == h.source { return nil } }
+            return "Undo led to a state that never existed"
         }
 
         for index in 0..<Self.operationCount {
             let operation = session.nextOperation()
             trace.append("\(index): \(operation)")
+            if operation.isUndo {
+                if h.undoManager.canUndo, let problem = undoOnce() { return report(problem) }
+                if let problem = inconsistency() { return report(problem) }
+                continue
+            }
             let before = h.source
+            let selection = h.coordinator.sourceSelection
+            let shown = h.view.string as NSString
+            let caret = h.view.selectedRange()
             session.perform(operation)
-            guard h.source == h.box.value else {
-                Issue.record(report("the coordinator source and the binding differ"))
-                return
+            if let problem = inconsistency() { return report(problem) }
+            if operation.mustKeepSource, h.source != before { return report("a step that edits nothing changed the source") }
+            if h.source != before { earlier.append(before) }
+
+            switch operation {
+            case .type(let text) where selection.length == 0 && h.coordinator.editingBlockRange == nil:
+                let plain = NSRange(location: selection.location + text.utf16.count, length: 0)
+                let typed = MarkdownEditing.typedText(text, source: before, selection: selection)
+                    ?? EditTransaction(edits: [TextEdit(range: selection, replacement: text)], selection: plain)
+                let expected = typed.apply(to: before)
+                if h.source != expected?.source { return report("typing changed something else") }
+                let analysis = MarkdownAnalysis(source: h.source)
+                let target = expected?.selection.location ?? 0
+                let formedBlock = !analysis.codeBlocks.isEmpty
+                    || analysis.tables.contains { $0.range.location < target && target < NSMaxRange($0.range) }
+                if !formedBlock || issues.contains(.h01TypedBlocks), h.coordinator.sourceSelection != expected?.selection {
+                    return report("typing moved the caret to \(h.coordinator.sourceSelection), expected \(String(describing: expected?.selection))")
+                }
+            case .typedBlock(let keys) where selection.length == 0 && MarkdownAnalysis(source: before).codeBlocks.isEmpty:
+                var expected: (source: String, selection: NSRange) = (before, selection)
+                for key in keys {
+                    let plain = EditTransaction(edits: [TextEdit(range: expected.selection, replacement: String(key))],
+                                                selection: NSRange(location: expected.selection.location + 1, length: 0))
+                    let typed = MarkdownEditing.typedText(String(key), source: expected.source, selection: expected.selection) ?? plain
+                    guard let result = typed.apply(to: expected.source) else { return report("the expected typing does not apply") }
+                    expected = result
+                }
+                if h.source != expected.source { return report("typing a block produced another text than its keys") }
+            case .forwardDelete where caret.length == 0 && caret.location < shown.length:
+                let next = shown.rangeOfComposedCharacterSequence(at: caret.location)
+                // Attachments stand for whole blocks, and the spaces of a list prefix differ from the source.
+                guard !["\u{FFFC}", " "].contains(shown.substring(with: next)) else { break }
+                if before.utf16.count - h.source.utf16.count != next.length {
+                    return report("forward delete removed \(before.utf16.count - h.source.utf16.count) units instead of \(next.length)")
+                }
+            default: break
             }
-            guard !h.source.contains("\u{FFFC}") else {
-                Issue.record(report("an attachment character reached the source"))
-                return
-            }
-            // Keeps H01 out of the mix until it is enabled: an unclosed fence folds the rest of the note.
-            if !issues.contains(.h01TypedBlocks), !operation.isUndo, h.source != before, h.source.contains("```") {
-                h.undoManager.undo()
-                trace.append("\(index): undone because it formed a code fence (H01)")
-                guard h.source == before, h.box.value == before else {
-                    Issue.record(report("undoing the step that formed a fence did not restore the source"))
-                    return
+
+            // Keeps H01 out of the mix until it is enabled: a new code block folds text while it is being typed.
+            if !issues.contains(.h01TypedBlocks), h.source != before, !MarkdownAnalysis(source: h.source).codeBlocks.isEmpty {
+                trace.append("\(index): undone because it formed a code block (H01)")
+                while !MarkdownAnalysis(source: h.source).codeBlocks.isEmpty, h.undoManager.canUndo {
+                    if let problem = undoOnce() { return report(problem) }
                 }
             }
         }
 
-        var undoCount = 0
-        while h.undoManager.canUndo, undoCount < Self.operationCount * 4 {
-            h.undoManager.undo()
-            undoCount += 1
+        while h.undoManager.canUndo {
+            if let problem = undoOnce() ?? inconsistency() { return report("while undoing everything: \(problem)") }
         }
-        #expect(h.source == start, report("undoing everything did not restore the starting text"))
-        #expect(h.box.value == start, report("undoing everything did not restore the binding"))
+        return h.source == start ? nil : report("undoing everything did not restore the starting text")
     }
 }

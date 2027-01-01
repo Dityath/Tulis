@@ -90,7 +90,7 @@ struct HardeningFenceTests {
         let h = try HardeningEditor("\n\nnext")
         h.paste("![alt](abc.png)")
         #expect(h.source == "![alt](abc.png)\n\nnext", "\(h.state)")
-        h.coordinator.refresh(preserving: NSRange(location: (h.source as NSString).length, length: 0))
+        h.view.setSelectedRange(NSRange(location: h.view.string.utf16.count, length: 0))
         #expect(h.view.string == "\u{FFFC}\n\nnext", "\(h.state)")
     }
 }

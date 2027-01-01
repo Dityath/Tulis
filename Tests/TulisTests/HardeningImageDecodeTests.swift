@@ -37,6 +37,22 @@ struct HardeningImageDecodeTests {
         }
     }
 
+    @Test("H14: a PDF saved under an image name is not decoded")
+    func pdfWithImageExtensionIsNotDecoded() async throws {
+        let folder = try HardeningFolder()
+        defer { folder.remove() }
+        try HardeningImages.writePDF(to: folder.url.appendingPathComponent("scan.png"))
+        try HardeningImages.png.write(to: folder.url.appendingPathComponent("photo.png"))
+        let presentation = hardeningRender("![scan](scan.png)\n\n![photo](photo.png)\n\ntail", in: folder)
+
+        let pngDecoded = try await hardeningWait { hardeningDecodedNames(presentation).contains("photo.png") }
+        try #require(pngDecoded, "the PNG was never decoded; decoded=\(presentation.decodeCounts)")
+        _ = try await hardeningWait(timeout: .seconds(2)) { hardeningDecodedNames(presentation).contains("scan.png") }
+        withKnownIssue("H14") {
+            #expect(hardeningDecodedNames(presentation) == ["photo.png"], "decoded=\(presentation.decodeCounts)")
+        }
+    }
+
     @Test("H14: a JPEG photo with an uppercase extension is still decoded")
     func jpegWithUppercaseExtensionIsDecoded() async throws {
         let folder = try HardeningFolder()
