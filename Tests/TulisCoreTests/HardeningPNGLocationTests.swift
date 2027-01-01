@@ -466,6 +466,43 @@ struct HardeningPNGLocationTests {
         #expect(PNGLocation.removingLocation(from: png) == nil)
     }
 
+    @Test("H15: a GPS value with an impossible size is refused", arguments: [UInt32(4), .max])
+    func gpsValueWithImpossibleSizeIsRefused(count: UInt32) {
+        let ifd0 = TestDirectory(entries: [TestEntry(tag: 0x8825, type: 4, count: 1, value: .directory(1))])
+        // The value starts where the coordinates are, and the data ends before four rationals fit.
+        let gps = TestDirectory(entries: [TestEntry(tag: 0x0002, type: 5, count: count, value: .inline([44, 0, 0, 0]))])
+        let tiff = testBuildTIFF(endian: .little, directories: [ifd0, gps]) + testLatitudeBytes
+        #expect(PNGLocation.removingLocation(from: testPNG([("eXIf", tiff), ("IEND", [])])) == nil)
+    }
+
+    @Test("H15: a GPS directory that is also used for other metadata is refused")
+    func sharedGPSDirectoryIsRefused() {
+        let ifd0 = TestDirectory(entries: [TestEntry(tag: 0x8825, type: 4, count: 1, value: .directory(1))], next: 1)
+        let gps = TestDirectory(entries: [TestEntry(tag: 0x0002, type: 5, count: 3, value: .data(testLatitudeBytes))])
+        let tiff = testBuildTIFF(endian: .little, directories: [ifd0, gps])
+        #expect(PNGLocation.removingLocation(from: testPNG([("eXIf", tiff), ("IEND", [])])) == nil)
+    }
+
+    @Test("H15: coordinates in a second, chained GPS directory are removed")
+    func chainedGPSDirectoryIsRemoved() throws {
+        let ifd0 = TestDirectory(entries: [TestEntry(tag: 0x8825, type: 4, count: 1, value: .directory(1))])
+        let first = TestDirectory(entries: [TestEntry(tag: 0x0002, type: 5, count: 3, value: .data(testLatitudeBytes))], next: 2)
+        let second = TestDirectory(entries: [TestEntry(tag: 0x0004, type: 5, count: 3, value: .data(testLongitudeBytes))])
+        let tiff = testBuildTIFF(endian: .little, directories: [ifd0, first, second])
+        let output = try #require(PNGLocation.removingLocation(from: testPNG([("eXIf", tiff), ("IEND", [])])))
+        #expect(!testContains(output, testLatitudeBytes))
+        #expect(!testContains(output, testLongitudeBytes))
+    }
+
+    @Test("H15: unchanged chunks are copied as they are")
+    func unchangedChunksAreCopied() throws {
+        var broken = testChunk("tEXt", Array("Comment\0hello".utf8))
+        broken[broken.count - 1] ^= 0xFF
+        let exif = testChunk("eXIf", testEXIF(endian: .little, gpsType: 4, placement: .firstDirectory))
+        let output = try #require(PNGLocation.removingLocation(from: Data(testPNGSignature + broken + exif + testChunk("IEND", []))))
+        #expect(testContains(output, broken))
+    }
+
     @Test("H15: truncated chunks and oversized lengths return nil")
     func malformedChunksReturnNil() {
         var truncated = [UInt8](testPNG([("IEND", [])]))

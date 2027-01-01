@@ -3,8 +3,9 @@ import Foundation
 enum PNGLocation {
     static func removingLocation(from data: Data) -> Data? {
         let bytes = [UInt8](data)
-        guard bytes.count > 8, bytes.count >= 8, Array(bytes[0..<8]) == signature else { return nil }
+        guard bytes.count > 8, Array(bytes[0..<8]) == signature else { return nil }
         var output = Array(bytes[0..<8])
+        output.reserveCapacity(bytes.count)
         var offset = 8
         while offset < bytes.count {
             guard bytes.count - offset >= 12,
@@ -15,29 +16,30 @@ enum PNGLocation {
             guard length <= available else { return nil }
             let typeBytes = Array(bytes[(offset + 4)..<payloadStart])
             let type = String(bytes: typeBytes, encoding: .ascii) ?? ""
-            let payload = Array(bytes[payloadStart..<(payloadStart + length)])
+            let payloadRange = payloadStart..<(payloadStart + length)
             let chunkEnd = payloadStart + length + 4
             var replacement: [UInt8]?
             var drop = false
             if type == "eXIf" {
-                switch stripEXIFLocation(payload) {
+                switch stripEXIFLocation(Array(bytes[payloadRange])) {
                 case .unchanged: break
                 case .stripped(let stripped): replacement = stripped
                 case .failure: return nil
                 }
             } else if type == "iTXt" {
-                switch stripITXtXMPLocation(payload) {
+                switch stripITXtXMPLocation(Array(bytes[payloadRange])) {
                 case .unchanged: break
                 case .replace(let newPayload): replacement = newPayload
                 case .drop: drop = true
                 }
             }
-            if !drop {
-                let finalPayload = replacement ?? payload
-                appendBE32(&output, UInt32(finalPayload.count))
+            if let replacement {
+                appendBE32(&output, UInt32(replacement.count))
                 output.append(contentsOf: typeBytes)
-                output.append(contentsOf: finalPayload)
-                appendBE32(&output, pngCRC(typeBytes + finalPayload))
+                output.append(contentsOf: replacement)
+                appendBE32(&output, pngCRC(typeBytes + replacement))
+            } else if !drop {
+                output.append(contentsOf: bytes[offset..<chunkEnd])
             }
             offset = chunkEnd
         }
@@ -182,6 +184,16 @@ enum PNGLocation {
 
         guard hasGPSPointer else { return .unchanged }
 
+        var chained = Array(gpsDirectories.values)
+        while let directory = chained.popLast() {
+            guard let next = directory.nextOffset, next != 0, gpsDirectories[Int(next)] == nil else { continue }
+            guard let following = parseTIFFDirectory(bytes, offset: Int(next), little: little) else { return .failure }
+            gpsDirectories[Int(next)] = following
+            chained.append(following)
+        }
+        // A directory that also holds other metadata cannot be erased, so the coordinates would stay in the file.
+        if gpsDirectories.keys.contains(where: { directories[$0] != nil }) { return .failure }
+
         var protectedRanges: [(Int, Int)] = [(0, 8)]
         for offset in order {
             guard let directory = directories[offset] else { continue }
@@ -200,12 +212,13 @@ enum PNGLocation {
         for (_, directory) in gpsDirectories {
             gpsRanges.append((directory.offset, directory.tableEnd))
             for entry in directory.entries {
-                if let start = entry.valueOffset, let length = entry.byteCount, length > 4 {
-                    let (end, overflow) = start.addingReportingOverflow(length)
-                    if !overflow, start >= 0, start < bytes.count, end <= bytes.count, end > start {
-                        gpsRanges.append((start, end))
-                    }
-                }
+                // Without a valid size it is unknown which bytes hold coordinates, so the import has to be refused.
+                guard let length = entry.byteCount else { return .failure }
+                guard length > 4 else { continue }
+                guard let start = entry.valueOffset else { return .failure }
+                let (end, overflow) = start.addingReportingOverflow(length)
+                guard !overflow, end <= bytes.count else { return .failure }
+                gpsRanges.append((start, end))
             }
         }
 
@@ -263,7 +276,7 @@ enum PNGLocation {
         let entriesEndInsideValue = entries.contains { entry in
             guard let start = entry.valueOffset, let length = entry.byteCount, length > 4 else { return false }
             let (end, overflow) = start.addingReportingOverflow(length)
-            return !overflow && start < entriesEnd && entriesEnd < end
+            return !overflow && start <= entriesEnd && entriesEnd < end
         }
         var nextPointerOffset: Int?
         var nextOffset: UInt32?
