@@ -169,10 +169,15 @@ public enum MarkdownEditing {
     private static func link(_ source: String, _ selection: NSRange) -> EditTransaction? {
         guard let range = Range(selection, in: source) else { return nil }
         let selected = String(source[range])
-        if selection.length > 0, selected.hasPrefix("["), let mid = selected.range(of: "]("), selected.hasSuffix(")") {
-            let label = String(selected[selected.index(after: selected.startIndex)..<mid.lowerBound])
+        let parsed = MarkdownAnalysis(source: selected)
+        let links = parsed.spans.filter { $0.kind == .link }
+        if selected.hasPrefix("["), links.count == 1, links[0].range == NSRange(location: 0, length: selection.length) {
+            let tail = parsed.spans.last(where: { $0.kind == .syntaxMarker && $0.range.location >= 1 && NSMaxRange($0.range) == selection.length })
+            let labelEnd = tail?.range.location ?? 1
+            let label = (selected as NSString).substring(with: NSRange(location: 1, length: max(0, labelEnd - 1)))
             return EditTransaction(edits: [TextEdit(range: selection, replacement: label)], selection: NSRange(location: selection.location, length: label.utf16.count))
         }
+        if !links.isEmpty { return nil }
         let isURL = selected.contains("://") || selected.hasPrefix("mailto:")
         let label = selected.isEmpty || isURL ? "label" : selected
         let destination = isURL ? selected : "url"
@@ -220,7 +225,16 @@ public enum MarkdownEditing {
         guard listItem(for: line, in: analysis) != nil else { return nil }
         let ns = source as NSString
         let eol = ns.substring(with: NSRange(location: line.contentEnd, length: line.end - line.contentEnd))
-        let ending = eol.isEmpty ? "\n" : eol
+        let ending: String
+        if !eol.isEmpty {
+            ending = eol
+        } else if line.start >= 2, ns.character(at: line.start - 2) == 0x0D, ns.character(at: line.start - 1) == 0x0A {
+            ending = "\r\n"
+        } else if line.start >= 1, ns.character(at: line.start - 1) == 0x0D {
+            ending = "\r"
+        } else {
+            ending = "\n"
+        }
         let itemBody = String(line.text.dropFirst(marker.count)).trimmingCharacters(in: .whitespaces)
         if line.emptyItem {
             let depth = line.indent
@@ -332,10 +346,16 @@ public enum MarkdownEditing {
             edits.append(TextEdit(range: NSRange(location: line.start + info.digits.location, length: info.digits.length), replacement: String(number)))
         }
         edits.sort { $0.range.location < $1.range.location }
-        let startDelta = edits.filter { $0.range.location <= selection.location }.reduce(0) { $0 + $1.replacement.utf16.count - $1.range.length }
-        let endDelta = edits.filter { $0.range.location < NSMaxRange(selection) }.reduce(0) { $0 + $1.replacement.utf16.count - $1.range.length }
-        let newStart = max(0, selection.location + startDelta)
-        let newEnd = max(newStart, NSMaxRange(selection) + endDelta)
+        func moved(_ position: Int, inclusive: Bool) -> Int {
+            var delta = 0, floor = 0
+            for edit in edits where edit.range.location < position || (inclusive && edit.range.location == position) {
+                floor = edit.range.location + delta
+                delta += edit.replacement.utf16.count - edit.range.length
+            }
+            return max(floor, position + delta)
+        }
+        let newStart = moved(selection.location, inclusive: true)
+        let newEnd = max(newStart, moved(NSMaxRange(selection), inclusive: selection.length == 0))
         return edits.isEmpty ? nil : EditTransaction(edits: edits, selection: NSRange(location: newStart, length: newEnd - newStart))
     }
 
@@ -399,7 +419,7 @@ public enum MarkdownEditing {
     }
 
     /// The lines touched by `selection`, computed locally; equivalent to filtering `allLines(_:)`.
-    /// A caret selects its containing line (at end of text: the last real line plus the trailing empty line, if any);
+    /// A caret selects its containing line (at end of text: the last real line, or the trailing empty line after a final newline);
     /// a range selects every line it overlaps and never the trailing empty line.
     static func lines(in source: String, selection: NSRange) -> [Line]? {
         let ns = source as NSString
@@ -410,8 +430,9 @@ public enum MarkdownEditing {
             if selection.location < length {
                 result.append(makeLine(ns, ns.lineRange(for: NSRange(location: selection.location, length: 0))))
             } else {
-                if length > 0 { result.append(makeLine(ns, ns.lineRange(for: NSRange(location: length - 1, length: 0)))) }
-                if length == 0 || ns.character(at: length - 1) == 0x0A {
+                if length > 0, ns.character(at: length - 1) != 0x0A {
+                    result.append(makeLine(ns, ns.lineRange(for: NSRange(location: length - 1, length: 0))))
+                } else {
                     result.append(Line(start: length, end: length, contentEnd: length, text: ""))
                 }
             }

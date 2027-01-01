@@ -65,43 +65,33 @@ struct HardeningRelatedCaseTests {
     func outdentSelectionEndingInIndentation() throws {
         let result = run(.outdent, "- a\n  - b\n    - c", NSRange(location: 4, length: 7))
         try #require(result.source == "- a\n- b\n  - c")
-        withKnownIssue("H05a") {
-            #expect(result.selection == NSRange(location: 4, length: 4))
-        }
+        #expect(result.selection == NSRange(location: 4, length: 4))
     }
 
     @Test("H05b: Enter on the blank line below a CRLF list is not a list command")
     func enterBelowCRLFList() {
         let transaction = MarkdownEditing.command(.newline, source: "- satu\r\n- dua\r\n", selection: caret(15))
-        withKnownIssue("H05b") {
-            #expect(transaction == nil)
-        }
+        #expect(transaction == nil)
     }
 
     @Test("H05b: Tab on the blank line below a CRLF list leaves the item above alone")
     func tabBelowCRLFList() {
         let source = "- satu\r\n- dua\r\n"
         let result = run(.indent, source, caret(15))
-        withKnownIssue("H05b") {
-            #expect(result.source == source)
-        }
+        #expect(result.source == source)
     }
 
     @Test("H05c: Heading on the empty last line of a CRLF file changes only that line")
     func headingOnEmptyLastCRLFLine() {
         let result = run(.heading(1), "hello\r\n", caret(7))
-        withKnownIssue("H05c") {
-            #expect(result.source == "hello\r\n# ")
-        }
+        #expect(result.source == "hello\r\n# ")
     }
 
     @Test("H05d: The link command on a linked image unwraps it to the image")
     func linkCommandUnwrapsLinkedImage() {
         let source = "[![alt](a.png)](https://x.test)"
         let result = run(.link, source, whole(source))
-        withKnownIssue("H05d") {
-            #expect(result.source == "![alt](a.png)")
-        }
+        #expect(result.source == "![alt](a.png)")
     }
 
     @Test("H05d: The link command still wraps text that only looks like a link")
