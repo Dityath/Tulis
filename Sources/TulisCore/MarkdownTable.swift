@@ -18,6 +18,9 @@ public struct MarkdownTable: Equatable, Sendable {
     private var originalRows: [[String]]
     private var originalAlignments: [TableAlignment]
     private var originalDelimiter: String
+    private var headerLine: String
+    private var rowLines: [String?]
+    private var rowLineCells: [[String]?]
 
     public init?(source: String) {
         let normalized = source.replacingOccurrences(of: "\r\n", with: "\n")
@@ -26,8 +29,8 @@ public struct MarkdownTable: Equatable, Sendable {
         guard lines.count >= 2 else { return nil }
         let nonterminal = lines.last == "" ? Array(lines.dropLast()) : lines
         guard nonterminal.count >= 2,
-              let header = Self.parseRow(nonterminal[0]),
               let delimiterCells = Self.parseRow(nonterminal[1]),
+              let header = Self.parseRow(nonterminal[0], columns: delimiterCells.count),
               header.count == delimiterCells.count, !header.isEmpty else { return nil }
         var parsedAlignments: [TableAlignment] = []
         for cell in delimiterCells {
@@ -39,7 +42,7 @@ public struct MarkdownTable: Equatable, Sendable {
         }
         var parsedRows: [[String]] = []
         for line in nonterminal.dropFirst(2) {
-            guard let row = Self.parseRow(line), row.count == header.count else { return nil }
+            guard let row = Self.parseRow(line, columns: header.count), row.count == header.count else { return nil }
             parsedRows.append(row)
         }
         self.headers = header
@@ -52,6 +55,9 @@ public struct MarkdownTable: Equatable, Sendable {
         self.originalRows = parsedRows
         self.originalAlignments = parsedAlignments
         self.originalDelimiter = nonterminal[1]
+        self.headerLine = nonterminal[0]
+        self.rowLines = nonterminal.dropFirst(2).map { Optional($0) }
+        self.rowLineCells = parsedRows.map { Optional($0) }
     }
 
     @discardableResult public mutating func setHeader(column: Int, text: String) -> Bool {
@@ -69,12 +75,16 @@ public struct MarkdownTable: Equatable, Sendable {
     @discardableResult public mutating func insertRow(at index: Int) -> Bool {
         guard (0...rows.count).contains(index) else { return false }
         rows.insert(Array(repeating: "", count: headers.count), at: index)
+        rowLines.insert(nil, at: index)
+        rowLineCells.insert(nil, at: index)
         return true
     }
 
     @discardableResult public mutating func removeRow(at index: Int) -> Bool {
         guard rows.indices.contains(index) else { return false }
         rows.remove(at: index)
+        rowLines.remove(at: index)
+        rowLineCells.remove(at: index)
         return true
     }
 
@@ -105,8 +115,20 @@ public struct MarkdownTable: Equatable, Sendable {
         let delimiter = alignments.map { value -> String in
             switch value { case .none: return "---"; case .left: return ":---"; case .center: return ":---:"; case .right: return "---:" }
         }
-        let output = [Self.renderRow(headers), Self.renderRow(delimiter)] + rows.map(Self.renderRow)
+        let headerOutput = headers == originalHeaders ? headerLine : Self.indent(headerLine) + Self.renderRow(headers)
+        let delimiterOutput = alignments == originalAlignments ? originalDelimiter : Self.indent(originalDelimiter) + Self.renderRow(delimiter)
+        let rowsOutput: [String] = rows.indices.map { index in
+            let oldLine = rowLines[index]
+            if let oldLine, rowLineCells[index] == rows[index] { return oldLine }
+            let prefix = oldLine.map { Self.indent($0) } ?? Self.indent(originalDelimiter)
+            return prefix + Self.renderRow(rows[index])
+        }
+        let output = [headerOutput, delimiterOutput] + rowsOutput
         return output.joined(separator: newline) + (hasTerminalNewline ? newline : "")
+    }
+
+    private static func indent(_ line: String) -> String {
+        String(line.prefix { $0 == " " || $0 == "\t" })
     }
 
     private static func renderRow(_ cells: [String]) -> String {
@@ -116,7 +138,6 @@ public struct MarkdownTable: Equatable, Sendable {
     private static func escapePipes(_ cell: String) -> String {
         let chars = Array(cell.replacingOccurrences(of: "\r", with: " ").replacingOccurrences(of: "\n", with: " "))
         var result = ""
-        var ticks = 0
         var i = 0
         while i < chars.count {
             if chars[i] == "\\" {
@@ -125,58 +146,94 @@ public struct MarkdownTable: Equatable, Sendable {
                 if i < chars.count { result.append(chars[i]); i += 1 }
                 continue
             }
-            if chars[i] == "`" {
-                var end = i
-                while end < chars.count && chars[end] == "`" { end += 1 }
-                let run = end - i
-                ticks = ticks == 0 ? run : (ticks == run ? 0 : ticks)
-                result += String(chars[i..<end])
-                i = end
-                continue
-            }
-            if chars[i] == "|" && ticks == 0 { result.append("\\") }
+            if chars[i] == "|" { result.append("\\") }
             result.append(chars[i])
             i += 1
         }
         return result
     }
 
-    /// Splits at pipes that are neither escaped nor inside a code span.
+    /// GFM splits a row at every pipe without a backslash before it, also inside code spans.
     private static func parseRow(_ line: String) -> [String]? {
-        let chars = Array(line)
+        let chars = Array(line.trimmingCharacters(in: .whitespaces))
         var boundaries: [Int] = []
-        var ticks = 0
         var i = 0
         while i < chars.count {
             if chars[i] == "\\" { i += min(2, chars.count - i); continue }
-            if chars[i] == "`" {
-                var end = i + 1
-                while end < chars.count && chars[end] == "`" { end += 1 }
-                let count = end - i
-                if ticks == 0 { ticks = count } else if ticks == count { ticks = 0 }
-                i = end
-                continue
-            }
-            if chars[i] == "|" && ticks == 0 { boundaries.append(i) }
+            if chars[i] == "|" { boundaries.append(i) }
             i += 1
         }
+        return cells(in: chars, boundaries: boundaries)
+    }
+
+    /// Older notes may hold an unescaped pipe inside a closed code span; retry with those spans shielded.
+    private static func parseRow(_ line: String, columns: Int) -> [String]? {
+        let gfm = parseRow(line)
+        if gfm?.count == columns { return gfm }
+        let codeAware = parseRowTreatingCodeSpans(line)
+        if codeAware?.count == columns { return codeAware }
+        return gfm ?? codeAware
+    }
+
+    private static func parseRowTreatingCodeSpans(_ line: String) -> [String]? {
+        let chars = Array(line.trimmingCharacters(in: .whitespaces))
+        var runs: [(start: Int, length: Int)] = []
+        var i = 0
+        while i < chars.count {
+            if chars[i] == "\\" {
+                i += min(2, chars.count - i)
+            } else if chars[i] == "`" {
+                let start = i
+                while i < chars.count && chars[i] == "`" { i += 1 }
+                runs.append((start, i - start))
+            } else {
+                i += 1
+            }
+        }
+        var nextSame = [Int?](repeating: nil, count: runs.count)
+        var lastByLength: [Int: Int] = [:]
+        for index in stride(from: runs.count - 1, through: 0, by: -1) {
+            let length = runs[index].length
+            nextSame[index] = lastByLength[length]
+            lastByLength[length] = index
+        }
+        var boundaries: [Int] = []
+        var runIndex = 0
+        i = 0
+        while i < chars.count {
+            if chars[i] == "\\" { i += min(2, chars.count - i); continue }
+            if chars[i] == "`", runIndex < runs.count, runs[runIndex].start == i {
+                let run = runs[runIndex]
+                if let close = nextSame[runIndex] {
+                    i = runs[close].start + runs[close].length
+                    runIndex = close + 1
+                } else {
+                    i = run.start + run.length
+                    runIndex += 1
+                }
+                continue
+            }
+            if chars[i] == "|" { boundaries.append(i) }
+            i += 1
+        }
+        return cells(in: chars, boundaries: boundaries)
+    }
+
+    private static func cells(in chars: [Character], boundaries: [Int]) -> [String]? {
         guard !boundaries.isEmpty else { return nil }
         let hasLeading = boundaries.first == 0
         let hasTrailing = boundaries.last == chars.count - 1
-        var ranges: [(Int, Int)] = []
+        var result: [String] = []
         var start = hasLeading ? 1 : 0
         for (index, boundary) in boundaries.enumerated() {
             if hasLeading && index == 0 { continue }
-            ranges.append((start, boundary))
+            result.append(String(chars[start..<boundary]).trimmingCharacters(in: .whitespaces))
             if hasTrailing && index == boundaries.count - 1 { continue }
             start = boundary + 1
         }
         if !hasTrailing {
-            ranges.append((start, chars.count))
+            result.append(String(chars[start..<chars.count]).trimmingCharacters(in: .whitespaces))
         }
-        guard !ranges.isEmpty else { return nil }
-        return ranges.map { a, b in
-            String(chars[a..<b]).trimmingCharacters(in: .whitespaces)
-        }
+        return result.isEmpty ? nil : result
     }
 }

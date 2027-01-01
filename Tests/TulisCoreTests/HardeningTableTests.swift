@@ -49,33 +49,25 @@ struct HardeningTableTests {
     @Test("H08a: A cell with an unbalanced backtick stays readable after the edit")
     func unbalancedBacktickCellStaysReadable() throws {
         let result = try editCell("| A | B |\n| --- | --- |\n| x | y |\n\nAfter\n", row: 1, column: 0, text: "a ` b")
-        withKnownIssue("H08a") {
-            #expect(readableTables(result) == [Cells(headers: ["A", "B"], rows: [["a ` b", "y"]])])
-        }
+        #expect(readableTables(result) == [Cells(headers: ["A", "B"], rows: [["a ` b", "y"]])])
     }
 
     @Test("H08a: A pipe after an unbalanced backtick is escaped when the cell is written")
     func pipeAfterUnbalancedBacktickIsEscaped() throws {
         let result = try editCell("| A | B |\n| --- | --- |\n| x | y |\n\nAfter\n", row: 1, column: 0, text: "a `b | c")
-        withKnownIssue("H08a") {
-            #expect(result == "| A | B |\n| --- | --- |\n| a `b \\| c | y |\n\nAfter\n")
-        }
+        #expect(result == "| A | B |\n| --- | --- |\n| a `b \\| c | y |\n\nAfter\n")
     }
 
     @Test("H08a: A cell with an unbalanced backtick and a pipe stays readable after the edit")
     func pipeAfterUnbalancedBacktickStaysReadable() throws {
         let result = try editCell("| A | B |\n| --- | --- |\n| x | y |\n\nAfter\n", row: 1, column: 0, text: "a `b | c")
-        withKnownIssue("H08a") {
-            #expect(readableTables(result) == [Cells(headers: ["A", "B"], rows: [["a `b \\| c", "y"]])])
-        }
+        #expect(readableTables(result) == [Cells(headers: ["A", "B"], rows: [["a `b \\| c", "y"]])])
     }
 
     @Test("H08a: A header with an unbalanced backtick stays readable after the edit")
     func unbalancedBacktickHeaderStaysReadable() throws {
         let result = try editCell("| A | B |\n| --- | --- |\n| x | y |\n", row: 0, column: 1, text: "B `")
-        withKnownIssue("H08a") {
-            #expect(readableTables(result) == [Cells(headers: ["A", "B `"], rows: [["x", "y"]])])
-        }
+        #expect(readableTables(result) == [Cells(headers: ["A", "B `"], rows: [["x", "y"]])])
     }
 
     @Test("H08a: A cell with balanced inline code stays readable after the edit")
@@ -99,9 +91,7 @@ struct HardeningTableTests {
     @Test("H08b: Editing a cell of a table indented in a list item keeps the table readable")
     func indentedTableStaysReadable() throws {
         let result = try editCell(Self.nestedTable, row: 1, column: 0, text: "one")
-        withKnownIssue("H08b") {
-            #expect(readableTables(result) == [Cells(headers: ["A", "B"], rows: [["one", "2"]])])
-        }
+        #expect(readableTables(result) == [Cells(headers: ["A", "B"], rows: [["one", "2"]])])
     }
 
     @Test("H08b: Editing a cell of a table indented in a list item keeps the table inside that item")
@@ -110,9 +100,7 @@ struct HardeningTableTests {
         let analysis = MarkdownAnalysis(source: result)
         let child = try #require(analysis.listItems.first { $0.depth == 1 })
         let tableRanges = analysis.tables.map(\.range)
-        withKnownIssue("H08b") {
-            #expect(tableRanges.count == 1 && tableRanges.allSatisfy { NSIntersectionRange($0, child.range) == $0 })
-        }
+        #expect(tableRanges.count == 1 && tableRanges.allSatisfy { NSIntersectionRange($0, child.range) == $0 })
     }
 
     @Test("H08b: Editing a cell of a top-level table keeps the text around it")
@@ -145,9 +133,7 @@ struct HardeningTableTests {
         try #require(before.count == after.count)
         before.remove(at: edit.editedLine)
         after.remove(at: edit.editedLine)
-        withKnownIssue("H08c") {
-            #expect(after == before)
-        }
+        #expect(after == before)
     }
 
     @Test("H08c: Editing one cell of an aligned table keeps the table readable with the new value", arguments: alignedTables)
