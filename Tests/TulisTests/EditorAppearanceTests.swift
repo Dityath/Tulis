@@ -46,6 +46,8 @@ private struct AppearanceHarness {
         let content = NSView(frame: window.contentRect(forFrameRect: window.frame))
         window.contentView = content
         scroll = NSScrollView(frame: content.bounds)
+        // Without a trackpad, macOS uses scroll bars that take space from the viewport.
+        scroll.scrollerStyle = .overlay
         scroll.hasVerticalScroller = true
         scroll.hasHorizontalScroller = false
         scroll.autohidesScrollers = true

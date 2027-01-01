@@ -66,7 +66,8 @@ struct FixtureImageTests {
             }
         }
 
-        let deadline = Date(timeIntervalSinceNow: 10)
+        // Other suites share the main thread, so this can wait a long time for its turn.
+        let deadline = Date(timeIntervalSinceNow: 60)
         await withCheckedContinuation { (continuation: CheckedContinuation<Void, Never>) in
             @MainActor
             func poll() {

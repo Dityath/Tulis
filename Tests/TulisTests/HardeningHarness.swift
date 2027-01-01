@@ -181,7 +181,7 @@ enum HardeningImages {
 
 /// Polls while yielding the main actor, so image decodes and main-queue work can finish.
 @MainActor
-func hardeningWait(timeout: Duration = .seconds(20), until condition: () -> Bool) async throws -> Bool {
+func hardeningWait(timeout: Duration = .seconds(60), until condition: () -> Bool) async throws -> Bool {
     let deadline = ContinuousClock.now + timeout
     while !condition() && ContinuousClock.now < deadline {
         try await Task.sleep(for: .milliseconds(5))

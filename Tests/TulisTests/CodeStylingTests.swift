@@ -146,7 +146,12 @@ struct CodeStylingTests {
                 "comparison patch must be at least 3pt below the rounded inline box")
         #expect(gapOutside.maxY < h.view.bounds.maxY,
                 "below-box comparison pixels must remain in the editor viewport")
-        let bitmap = try #require(h.view.bitmapImageRepForCachingDisplay(in: h.view.bounds))
+        // Always two pixels per point, because the samples are too small on a display that is not Retina.
+        let bitmap = try #require(NSBitmapImageRep(
+            bitmapDataPlanes: nil, pixelsWide: Int(h.view.bounds.width * 2), pixelsHigh: Int(h.view.bounds.height * 2),
+            bitsPerSample: 8, samplesPerPixel: 4, hasAlpha: true, isPlanar: false,
+            colorSpaceName: .deviceRGB, bytesPerRow: 0, bitsPerPixel: 0))
+        bitmap.size = h.view.bounds.size
         h.view.cacheDisplay(in: h.view.bounds, to: bitmap)
         let scaleX = CGFloat(bitmap.pixelsWide) / h.view.bounds.width
         let scaleY = CGFloat(bitmap.pixelsHigh) / h.view.bounds.height
