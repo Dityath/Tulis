@@ -5,20 +5,26 @@ import TulisCore
 
 @MainActor
 private extension HardeningEditor {
-    /// Real key presses arrive in separate event-loop turns; one group per press keeps
-    /// the tests from passing merely because all the typing landed in one group.
     static func keyboard(_ source: String = "", caret: Int = 0) throws -> HardeningEditor {
         let editor = try HardeningEditor(source, caret: caret)
-        editor.undoManager.groupsByEvent = false
+        editor.undoManager.groupsByEvent = true
+        editor.event {}
         return editor
     }
 
+    /// Each key press arrives in its own event-loop turn, and that turn is what closes an undo group in the app.
+    /// Opening a group by hand would leave an empty undo step behind whenever a press registers nothing.
+    func event(_ body: () throws -> Void) rethrows {
+        try body()
+        RunLoop.main.run(mode: .default, before: .distantPast)
+    }
+
     func press(_ text: String) {
-        for character in text { step { type(String(character)) } }
+        for character in text { event { type(String(character)) } }
     }
 
     func moveCaret(to location: Int) {
-        step { view.setSelectedRange(NSRange(location: location, length: 0)) }
+        event { view.setSelectedRange(NSRange(location: location, length: 0)) }
     }
 
     /// The source before the first Undo and after each one. Capped so a broken history cannot hang the run.
@@ -133,7 +139,7 @@ struct HardeningUndoTests {
     func selectionChangeEndsTheStep() throws {
         let h = try HardeningEditor.keyboard()
         h.press("ab")
-        h.step { h.view.setSelectedRange(NSRange(location: 0, length: 1)) }
+        h.event { h.view.setSelectedRange(NSRange(location: 0, length: 1)) }
         h.moveCaret(to: 2)
         h.press("cd")
         try #require(h.source == "abcd", "\(h.state)")
@@ -146,7 +152,7 @@ struct HardeningUndoTests {
     @Test("H16: changing the selection alone adds no undo step")
     func selectionChangeAddsNoStep() throws {
         let h = try HardeningEditor.keyboard("ab", caret: 2)
-        h.step { h.view.setSelectedRange(NSRange(location: 0, length: 1)) }
+        h.event { h.view.setSelectedRange(NSRange(location: 0, length: 1)) }
         h.moveCaret(to: 2)
         #expect(h.source == "ab")
         #expect(!h.undoManager.canUndo)
@@ -160,31 +166,31 @@ struct HardeningUndoTests {
         switch interruption {
         case .enter:
             h.press("ab")
-            h.step { h.command(#selector(NSResponder.insertNewline(_:))) }
+            h.event { h.command(#selector(NSResponder.insertNewline(_:))) }
             afterInterruption = "ab\n"
         case .backspace:
             h.press("abx")
-            h.step { h.command(#selector(NSResponder.deleteBackward(_:))) }
+            h.event { h.command(#selector(NSResponder.deleteBackward(_:))) }
             afterInterruption = "ab"
         case .paste:
             h.press("ab")
-            h.step { h.paste("XY") }
+            h.event { h.paste("XY") }
             afterInterruption = "abXY"
         case .heading:
             h.press("ab")
             let item = NSMenuItem()
             item.tag = 1
-            h.step { h.view.setParagraphHeading(item) }
+            h.event { h.view.setParagraphHeading(item) }
             afterInterruption = "# ab"
         case .checkbox:
             h.press("ab")
             let checkbox = try #require(MarkdownAnalysis(source: h.source).listItems.first?.checkboxRange, "\(h.state)")
-            h.step { h.coordinator.replaceSource(checkbox, "[x]", expectedRevision: h.coordinator.sourceRevision) }
+            h.event { h.coordinator.replaceSource(checkbox, "[x]", expectedRevision: h.coordinator.sourceRevision) }
             afterInterruption = "ab\n\n- [x] task"
         case .undo:
             // The paste gives Undo something to undo that is the same single step before and after the fix.
             h.press("ab")
-            h.step { h.paste("XY") }
+            h.event { h.paste("XY") }
             h.undoManager.undo()
             afterInterruption = "ab"
         case .redo:
@@ -215,7 +221,7 @@ struct HardeningUndoTests {
         try #require(h.source == typed, "\(h.state)")
         let range = try #require(MarkdownAnalysis(source: h.source).tables.first?.range, "\(h.state)")
         try #require(h.coordinator.beginTableCellEditing(range))
-        h.step { h.coordinator.publishTableCell("| a | b |\n| --- | --- |\n| 1x | 2 |") }
+        h.event { h.coordinator.publishTableCell("| a | b |\n| --- | --- |\n| 1x | 2 |") }
         h.coordinator.finishTableCellEditing()
         try #require(h.source == "ab\n\n| a | b |\n| --- | --- |\n| 1x | 2 |", "\(h.state)")
 
@@ -232,7 +238,7 @@ struct HardeningUndoTests {
     func typingOverASelectionUndoesWithIt() throws {
         let original = "alpha beta gamma"
         let h = try HardeningEditor.keyboard(original)
-        try h.step { try h.select(displayed: "beta") }
+        try h.event { try h.select(displayed: "beta") }
         h.press("delta")
         try #require(h.source == "alpha delta gamma", "\(h.state)")
         h.undoManager.undo()
@@ -257,12 +263,12 @@ struct HardeningUndoTests {
         }
         let h = try HardeningEditor.keyboard(start, caret: caret)
         switch edit {
-        case .backspace: h.step { h.command(#selector(NSResponder.deleteBackward(_:))) }
-        case .enter: h.step { h.command(#selector(NSResponder.insertNewline(_:))) }
-        case .paste: h.step { h.paste("cd ef gh") }
+        case .backspace: h.event { h.command(#selector(NSResponder.deleteBackward(_:))) }
+        case .enter: h.event { h.command(#selector(NSResponder.insertNewline(_:))) }
+        case .paste: h.event { h.paste("cd ef gh") }
         case .bold:
             try h.select(displayed: "cd")
-            h.step { h.view.toggleBold(nil) }
+            h.event { h.view.toggleBold(nil) }
         }
         try #require(h.source == expected, "\(edit): \(h.state)")
         h.undoManager.undo()
@@ -275,8 +281,8 @@ struct HardeningUndoTests {
     @Test("H16: each Backspace press stays its own step")
     func backspacesAreNotMerged() throws {
         let h = try HardeningEditor.keyboard("abc", caret: 3)
-        h.step { h.command(#selector(NSResponder.deleteBackward(_:))) }
-        h.step { h.command(#selector(NSResponder.deleteBackward(_:))) }
+        h.event { h.command(#selector(NSResponder.deleteBackward(_:))) }
+        h.event { h.command(#selector(NSResponder.deleteBackward(_:))) }
         try #require(h.source == "a", "\(h.state)")
         #expect(h.undoStates() == ["a", "ab", "abc"])
     }
