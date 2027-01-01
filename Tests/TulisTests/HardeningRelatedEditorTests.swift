@@ -217,16 +217,14 @@ struct HardeningRelatedEditorTests {
     // so this runs in a child process.
     @Test("H07b: undoing a CJK commit and the typing after it restores the note without an exception")
     func undoAfterInsertTextCommit() async {
-        await withKnownIssue("H07b") {
-            await #expect(processExitsWith: .success) {
-                try await MainActor.run {
-                    let h = try HardeningEditor("hello ", caret: 6)
-                    h.view.setMarkedText("日本", selectedRange: NSRange(location: 2, length: 0), replacementRange: HardeningEditor.noReplacement)
-                    h.view.insertText("日本", replacementRange: HardeningEditor.noReplacement)
-                    h.insert("!")
-                    h.undoAll()
-                    try #require(h.source == "hello ", "\(h.state)")
-                }
+        await #expect(processExitsWith: .success) {
+            try await MainActor.run {
+                let h = try HardeningEditor("hello ", caret: 6)
+                h.view.setMarkedText("日本", selectedRange: NSRange(location: 2, length: 0), replacementRange: HardeningEditor.noReplacement)
+                h.view.insertText("日本", replacementRange: HardeningEditor.noReplacement)
+                h.insert("!")
+                h.undoAll()
+                try #require(h.source == "hello ", "\(h.state)")
             }
         }
     }
@@ -242,6 +240,45 @@ struct HardeningRelatedEditorTests {
         #expect(h.source == "hello ", "\(h.state)")
     }
 
+    @Test("H07b: the steps before a composition can still be undone after it", arguments: [true, false])
+    func compositionKeepsEarlierUndoSteps(commits: Bool) throws {
+        let h = try HardeningEditor("hello ", caret: 6)
+        h.undoManager.groupsByEvent = true
+        h.event { h.paste("big ") }
+        h.event {
+            h.view.setMarkedText("日本", selectedRange: NSRange(location: 2, length: 0), replacementRange: Self.none)
+            if commits { h.view.insertText("日本", replacementRange: Self.none) } else { h.view.cancelOperation(nil) }
+        }
+        try #require(h.source == (commits ? "hello big 日本" : "hello big "), "\(h.state)")
+        if commits {
+            h.undoManager.undo()
+            #expect(h.source == "hello big ", "\(h.state)")
+        }
+        h.undoManager.undo()
+        #expect(h.source == "hello ", "\(h.state)")
+    }
+
+    @Test("H07b: the same character typed twice right after a commit is inserted twice")
+    func repeatedCharacterAfterCommit() throws {
+        let h = try HardeningEditor("caf", caret: 3)
+        h.view.setMarkedText("´", selectedRange: NSRange(location: 1, length: 0), replacementRange: Self.none)
+        h.view.insertText("é", replacementRange: Self.none)
+        h.insert("é")
+        h.insert("é")
+        #expect(h.source == "cafééé", "\(h.state)")
+    }
+
+    @Test("H07a: clearing marked text that replaced a selection brings the selected text back")
+    func clearedCompositionRestoresSelection() throws {
+        let h = try HardeningEditor("hello world")
+        try h.select(displayed: "world")
+        h.view.setMarkedText("か", selectedRange: NSRange(location: 1, length: 0), replacementRange: Self.none)
+        h.view.setMarkedText("", selectedRange: NSRange(location: 0, length: 0), replacementRange: Self.none)
+        #expect(h.source == "hello world", "\(h.state)")
+        #expect(h.view.string == "hello world", "\(h.state)")
+        #expect(!h.view.hasMarkedText(), "\(h.state)")
+    }
+
     @Test("H07c: after Replace is refused during a composition, the editor is not left in Replace mode")
     func refusedReplaceLeavesEditorUsable() throws {
         let h = try HardeningEditor(Self.blocks, caret: (Self.blocks as NSString).length)
@@ -252,9 +289,7 @@ struct HardeningRelatedEditorTests {
         #expect(!h.coordinator.isFindReplacementBatch)
         #expect(h.view.allowsUndo)
         h.view.unmarkText()
-        withKnownIssue("H07c") {
-            #expect(h.source == Self.blocks + "かな", "\(h.state)")
-        }
+        #expect(h.source == Self.blocks + "かな", "\(h.state)")
     }
 
     // MARK: H10c

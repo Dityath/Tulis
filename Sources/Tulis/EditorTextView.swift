@@ -240,52 +240,37 @@ final class EditorTextView: NSTextView {
             recentlyUnmarkedValue = nil
             return
         }
-        if hasPendingMarkedText || (hasMarkedText() && !ignoreStaleMarkedState) {
-            hasPendingMarkedText = false
-            pendingMarkedValue = nil
+        recentlyUnmarkedValue = nil
+        if isComposingNatively {
+            endNativeComposition()
             handler?.commitMarkedText(value)
             return
         }
-        recentlyUnmarkedValue = nil
         _ = handler?.handleInsert(value, replacementRange: replacementRange)
     }
 
     override func setMarkedText(_ string: Any, selectedRange: NSRange, replacementRange: NSRange) {
-        if suppressNativeCommit {
-            super.setMarkedText(string, selectedRange: selectedRange, replacementRange: replacementRange)
+        let value = (string as? NSAttributedString)?.string ?? string as? String
+        if suppressNativeCommit || (value?.isEmpty == true && !isComposingNatively) {
+            withoutNativeCommit { super.setMarkedText(string, selectedRange: selectedRange, replacementRange: replacementRange) }
+            return
+        }
+        if value?.isEmpty == true {
+            cancelComposition()
             return
         }
         hasPendingMarkedText = true
         ignoreStaleMarkedState = false
-        if let attributed = string as? NSAttributedString {
-            pendingMarkedValue = attributed.string
-        } else if let plain = string as? String {
-            pendingMarkedValue = plain
-        } else if let plain = string as? NSString {
-            pendingMarkedValue = plain as String
-        } else {
-            pendingMarkedValue = nil
-        }
+        recentlyUnmarkedValue = nil
+        pendingMarkedValue = value
         handler?.beginMarkedText(replacementRange: replacementRange)
-        let wasSuppressing = suppressNativeCommit
-        suppressNativeCommit = true
-        super.setMarkedText(string, selectedRange: selectedRange, replacementRange: replacementRange)
-        suppressNativeCommit = wasSuppressing
+        withoutNativeCommit { super.setMarkedText(string, selectedRange: selectedRange, replacementRange: replacementRange) }
     }
 
     override func unmarkText() {
         guard hasPendingMarkedText else { super.unmarkText(); return }
         let value = pendingMarkedValue ?? ""
-        hasPendingMarkedText = false
-        pendingMarkedValue = nil
-        let wasSuppressing = suppressNativeCommit
-        suppressNativeCommit = true
-        super.unmarkText()
-        suppressNativeCommit = wasSuppressing
-        // AppKit may reenter setMarkedText("") while finishing the native session.
-        hasPendingMarkedText = false
-        pendingMarkedValue = nil
-        ignoreStaleMarkedState = true
+        endNativeComposition()
         handler?.commitMarkedText(value)
         recentlyUnmarkedValue = value
         DispatchQueue.main.async { [weak self] in
@@ -295,33 +280,42 @@ final class EditorTextView: NSTextView {
 
     override func cancelOperation(_ sender: Any?) {
         guard hasPendingMarkedText else { super.cancelOperation(sender); return }
-        hasPendingMarkedText = false
-        pendingMarkedValue = nil
+        cancelComposition()
+    }
+
+    /// Drops AppKit's marked-text session without committing it, so a coordinator can adopt a new source.
+    func discardMarkedText() {
         recentlyUnmarkedValue = nil
-        let wasSuppressing = suppressNativeCommit
-        suppressNativeCommit = true
+        endNativeComposition()
+    }
+
+    private var isComposingNatively: Bool { hasPendingMarkedText || (hasMarkedText() && !ignoreStaleMarkedState) }
+
+    private func cancelComposition() {
+        recentlyUnmarkedValue = nil
         handler?.beginCancelMarkedText()
-        super.unmarkText()
-        handler?.cancelMarkedText()
-        suppressNativeCommit = wasSuppressing
-        // Discard any empty marked update AppKit emitted from unmarkText.
+        endNativeComposition()
+        withoutNativeCommit { handler?.cancelMarkedText() }
+    }
+
+    private func endNativeComposition() {
+        withoutNativeCommit { super.unmarkText() }
+        // AppKit may reenter setMarkedText("") while finishing the native session, so clear the state afterwards.
         hasPendingMarkedText = false
         pendingMarkedValue = nil
         ignoreStaleMarkedState = true
     }
 
-    /// Drops AppKit's marked-text session without committing it, so a coordinator can adopt a new source.
-    func discardMarkedText() {
-        hasPendingMarkedText = false
-        pendingMarkedValue = nil
-        recentlyUnmarkedValue = nil
+    /// The coordinator owns the source and its history. An undo entry that AppKit registers for marked text
+    /// refers to ranges that are gone after the commit, and undoing it raises an exception.
+    private func withoutNativeCommit(_ body: () -> Void) {
         let wasSuppressing = suppressNativeCommit
+        let wasAllowingUndo = allowsUndo
         suppressNativeCommit = true
-        super.unmarkText()
+        allowsUndo = false
+        body()
+        allowsUndo = wasAllowingUndo
         suppressNativeCommit = wasSuppressing
-        hasPendingMarkedText = false
-        pendingMarkedValue = nil
-        ignoreStaleMarkedState = true
     }
 
     override func doCommand(by selector: Selector) {
@@ -432,12 +426,13 @@ final class EditorTextView: NSTextView {
 
     override func performTextFinderAction(_ sender: Any?) {
         let tag = (sender as? NSMenuItem)?.tag ?? (sender as? NSView)?.tag ?? 1
+        let isReplacement = [4, 5, 6, 8].contains(tag)
+        if isReplacement, isComposingNatively { return }
         if tag == 1 || tag == 12 {
             handler?.setFindVisible(true)
         } else if tag == 11 || tag == 13 {
             handler?.setFindVisible(false)
         }
-        let isReplacement = [4, 5, 6, 8].contains(tag)
         if isReplacement { handler?.beginFindReplacement() }
         super.performTextFinderAction(sender)
         if isReplacement { handler?.endFindReplacement() }
