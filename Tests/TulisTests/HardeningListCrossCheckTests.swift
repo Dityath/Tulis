@@ -44,9 +44,7 @@ struct HardeningListCrossCheckTests {
         let h = try HardeningEditor("intro\n\n10. parent\n    1. child")
         try h.select(displayed: " child")
         h.insert(" new")
-        withKnownIssue("H05e") {
-            #expect(h.source == "intro\n\n10. parent\n    1. new", "\(h.state)")
-        }
+        #expect(h.source == "intro\n\n10. parent\n    1. new", "\(h.state)")
     }
 
     @Test("H05e: replacing the text of a top-level numbered item keeps its marker")
