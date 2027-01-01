@@ -63,7 +63,6 @@ struct MarkdownDocument: FileDocument {
 
     func data() -> Data {
         let encoding = TextFileEncoding.writableEncoding(for: text, preferred: encodingInfo.value)
-        encodingInfo.value = encoding
         return TextFileEncoding.encode(text, using: encoding)
     }
 }

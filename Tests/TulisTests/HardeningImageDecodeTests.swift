@@ -32,9 +32,7 @@ struct HardeningImageDecodeTests {
         let pngDecoded = try await hardeningWait { hardeningDecodedNames(presentation).contains("photo.png") }
         try #require(pngDecoded, "the PNG was never decoded; decoded=\(presentation.decodeCounts)")
         _ = try await hardeningWait(timeout: .seconds(2)) { hardeningDecodedNames(presentation).contains("embed.pdf") }
-        withKnownIssue("H14") {
-            #expect(hardeningDecodedNames(presentation) == ["photo.png"], "decoded=\(presentation.decodeCounts)")
-        }
+        #expect(hardeningDecodedNames(presentation) == ["photo.png"], "decoded=\(presentation.decodeCounts)")
     }
 
     @Test("H14: a PDF saved under an image name is not decoded")
@@ -48,9 +46,7 @@ struct HardeningImageDecodeTests {
         let pngDecoded = try await hardeningWait { hardeningDecodedNames(presentation).contains("photo.png") }
         try #require(pngDecoded, "the PNG was never decoded; decoded=\(presentation.decodeCounts)")
         _ = try await hardeningWait(timeout: .seconds(2)) { hardeningDecodedNames(presentation).contains("scan.png") }
-        withKnownIssue("H14") {
-            #expect(hardeningDecodedNames(presentation) == ["photo.png"], "decoded=\(presentation.decodeCounts)")
-        }
+        #expect(hardeningDecodedNames(presentation) == ["photo.png"], "decoded=\(presentation.decodeCounts)")
     }
 
     @Test("H14: a JPEG photo with an uppercase extension is still decoded")

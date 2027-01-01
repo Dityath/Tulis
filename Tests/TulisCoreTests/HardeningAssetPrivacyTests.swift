@@ -195,9 +195,7 @@ struct HardeningAssetPrivacyTests {
         defer { workspace.remove() }
         let original = try PhotoFixture.photo(format, withLocation: true)
         let saved = try ImageFacts(try workspace.importPhoto(original, fileExtension: format.fileExtension, through: entry))
-        withKnownIssue("H15") {
-            #expect(saved.gps == nil, "saved: \(saved)")
-        }
+        #expect(saved.gps == nil, "saved: \(saved)")
     }
 
     @Test("H15: an imported JPEG has no GPS fields in its XMP", arguments: PhotoImportEntry.allCases)
@@ -210,9 +208,7 @@ struct HardeningAssetPrivacyTests {
         // Dropping all XMP would also lose ratings and captions.
         #expect(xmpRating(in: saved) == "4")
         let packets = xmpPackets(in: saved)
-        withKnownIssue("H15") {
-            #expect(packets.allSatisfy { !$0.contains("GPS") }, "XMP: \(packets)")
-        }
+        #expect(packets.allSatisfy { !$0.contains("GPS") }, "XMP: \(packets)")
     }
 
     @Test("H15: a location stored only in XMP is removed", arguments: PhotoImportEntry.allCases)
@@ -224,9 +220,7 @@ struct HardeningAssetPrivacyTests {
         let saved = try workspace.importPhoto(original, fileExtension: "jpg", through: entry)
         #expect(try ImageFacts(saved).pixels == ImageFacts(original).pixels)
         let packets = xmpPackets(in: saved)
-        withKnownIssue("H15") {
-            #expect(packets.allSatisfy { !$0.contains("GPS") }, "XMP: \(packets)")
-        }
+        #expect(packets.allSatisfy { !$0.contains("GPS") }, "XMP: \(packets)")
     }
 
     @Test("H15: the location is removed when the file extension is wrong", arguments: PhotoImportEntry.allCases)
@@ -235,9 +229,7 @@ struct HardeningAssetPrivacyTests {
         defer { workspace.remove() }
         let original = try PhotoFixture.photo(.jpeg, withLocation: true)
         let saved = try ImageFacts(try workspace.importPhoto(original, fileExtension: "heic", through: entry))
-        withKnownIssue("H15") {
-            #expect(saved.gps == nil, "saved: \(saved)")
-        }
+        #expect(saved.gps == nil, "saved: \(saved)")
     }
 
     @Test("H15: removing the location keeps pixels, orientation, colour profile and capture date",

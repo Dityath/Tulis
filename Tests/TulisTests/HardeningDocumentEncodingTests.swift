@@ -15,9 +15,7 @@ struct HardeningDocumentEncodingTests {
         document.text = text + " 🙂"
         try #require(document.data() == Data((text + " 🙂").utf8))
         document.text = text
-        withKnownIssue("H11") {
-            #expect(document.data() == Self.original)
-        }
+        #expect(document.data() == Self.original)
     }
 
     @Test("H11: saving an unchanged file in a legacy encoding keeps its bytes")
