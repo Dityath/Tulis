@@ -285,7 +285,7 @@ struct HardeningRandomEditingTests {
     /// Issues that this test detects and whose fix has not landed yet. The other families always take part: their bugs
     /// keep source, screen and history consistent, so only the dedicated tests can see them.
     nonisolated static let openIssues: [HardeningRandomIssue] = [
-        .h01TypedBlocks, .h02AttributeCommands, .h03OutsideEditDuringCell, .h04ForwardDelete,
+        .h01TypedBlocks, .h04ForwardDelete,
     ]
     nonisolated static let seeds: [UInt64] = [1, 2027, 0x7475_6C69_73]
     static let operationCount = 300

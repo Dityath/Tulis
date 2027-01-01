@@ -18,7 +18,7 @@ protocol EditorTextViewHandler: AnyObject {
     func editorViewportDidChange()
     func beginTableCellEditing(_ range: NSRange) -> Bool
     func publishTableCell(_ replacement: String)
-    func finishTableCellEditing()
+    func finishTableCellEditing(keepingSelection: Bool)
     func perform(_ command: MarkdownCommand)
 }
 
@@ -26,7 +26,7 @@ extension EditorTextViewHandler {
     func editorViewportDidChange() {}
     func beginTableCellEditing(_ range: NSRange) -> Bool { false }
     func publishTableCell(_ replacement: String) {}
-    func finishTableCellEditing() {}
+    func finishTableCellEditing(keepingSelection: Bool) {}
     func perform(_ command: MarkdownCommand) {}
 }
 
@@ -78,19 +78,25 @@ final class EditorTextView: NSTextView {
         } else { cell.textView.setSelectedRange(NSRange(location: 0, length: length)) }
     }
 
-    func finishTableCellEditing(notify: Bool = true) {
+    /// Writes the open cell's text to the source, including an unfinished composition, and leaves the cell open.
+    func publishActiveTableCell() {
         guard let cell = activeTableCell else { return }
-        if notify {
-            if cell.textView.hasMarkedText() { cell.textView.unmarkText() }
-            cell.publish()
-        }
+        if cell.textView.hasMarkedText() { cell.textView.unmarkText() }
+        cell.publish()
+    }
+
+    /// Pass `keepingSelection` when a display range from before this call is still needed. Moving the caret would hide
+    /// the Markdown syntax around it and shift every display position after it.
+    func finishTableCellEditing(notify: Bool = true, keepingSelection: Bool = false) {
+        guard let cell = activeTableCell else { return }
+        if notify { publishActiveTableCell() }
         activeTableCell = nil
         cell.onChange = nil
         cell.onFinish = nil
         cell.textView.delegate = nil
         if window?.firstResponder === cell.textView { window?.makeFirstResponder(self) }
         cell.scroll.removeFromSuperview()
-        if notify { handler?.finishTableCellEditing() }
+        if notify { handler?.finishTableCellEditing(keepingSelection: keepingSelection) }
     }
 
     func configureBlockControls(_ controls: [EditorBlockControl]) {
@@ -415,7 +421,31 @@ final class EditorTextView: NSTextView {
         return super.performDragOperation(sender)
     }
 
+    // AppKit opens an undo group for these before it asks the delegate, which would leave an empty undo step.
+    override func underline(_ sender: Any?) {}
+    override func superscript(_ sender: Any?) {}
+    override func `subscript`(_ sender: Any?) {}
+    override func unscript(_ sender: Any?) {}
+    override func outline(_ sender: Any?) {}
+    override func alignLeft(_ sender: Any?) {}
+    override func alignCenter(_ sender: Any?) {}
+    override func alignRight(_ sender: Any?) {}
+    override func alignJustified(_ sender: Any?) {}
+    override func changeFont(_ sender: Any?) {}
+    override func changeAttributes(_ sender: Any?) {}
+    override func changeColor(_ sender: Any?) {}
+    override func pasteFont(_ sender: Any?) {}
+    override func pasteRuler(_ sender: Any?) {}
+
+    /// Commands that only change text attributes, which a Markdown file cannot store.
+    private static let attributeActions: Set<String> = [
+        "underline:", "outline:", "superscript:", "subscript:", "unscript:", "changeFont:", "changeAttributes:", "changeColor:",
+        "addFontTrait:", "removeFontTrait:", "modifyFont:", "orderFrontFontPanel:", "orderFrontColorPanel:",
+        "alignLeft:", "alignCenter:", "alignRight:", "alignJustified:", "toggleRuler:", "copyFont:", "pasteFont:", "copyRuler:", "pasteRuler:",
+    ]
+
     override func validateUserInterfaceItem(_ item: NSValidatedUserInterfaceItem) -> Bool {
+        if let action = item.action, Self.attributeActions.contains(NSStringFromSelector(action)) { return false }
         if item.action == #selector(toggleBold(_:)) || item.action == #selector(toggleItalic(_:)) || item.action == #selector(makeLink(_:)) || item.action == #selector(setParagraphHeading(_:)) { return true }
         return super.validateUserInterfaceItem(item)
     }

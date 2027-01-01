@@ -13,9 +13,7 @@ struct HardeningAttributeTests {
         let h = try HardeningEditor(Self.sentence)
         try h.select(displayed: "Keep")
         h.view.underline(nil)
-        withKnownIssue("H02") {
-            #expect(h.source == Self.sentence, "\(h.state)")
-        }
+        #expect(h.source == Self.sentence, "\(h.state)")
     }
 
     @Test("H02: Align Center leaves the paragraph in the source")
@@ -23,9 +21,7 @@ struct HardeningAttributeTests {
         let h = try HardeningEditor(Self.sentence)
         try h.select(displayed: "Keep")
         h.view.alignCenter(nil)
-        withKnownIssue("H02") {
-            #expect(h.source == Self.sentence, "\(h.state)")
-        }
+        #expect(h.source == Self.sentence, "\(h.state)")
     }
 
     @Test("H02: a change request without replacement strings leaves the selection in the source")
@@ -34,9 +30,7 @@ struct HardeningAttributeTests {
         let word = try h.displayRange(of: "Keep")
         h.view.setSelectedRange(word)
         _ = h.view.shouldChangeText(inRanges: [NSValue(range: word)], replacementStrings: nil)
-        withKnownIssue("H02") {
-            #expect(h.source == Self.sentence, "\(h.state)")
-        }
+        #expect(h.source == Self.sentence, "\(h.state)")
     }
 
     @Test("H02: a change request with an empty replacement string still deletes the selection")
