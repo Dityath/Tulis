@@ -14,6 +14,7 @@ extension MarkdownEditor.Coordinator {
 
     func beginMarkedText(replacementRange: NSRange) {
         guard markedSourceRange == nil else { return }
+        typingStep = nil
         textView?.finishTableCellEditing(keepingSelection: replacementRange.location != NSNotFound)
         guard let projection else { return }
         let displayRange = replacementRange.location == NSNotFound ? textView?.selectedRange() ?? NSRange(location: 0, length: 0) : replacementRange
@@ -109,6 +110,10 @@ extension MarkdownEditor.Coordinator {
     func textViewDidChangeSelection(_ notification: Notification) {
         syncFindBarVisibility()
         guard !isApplyingProjection, !isComposing, !isFindReplacementBatch else { return }
+        if let step = typingStep {
+            let selection = sourceSelection
+            if selection.length != 0 || selection.location != step.caret { typingStep = nil }
+        }
         if pendingImageImportIsUnconfirmed { pendingImageImport = nil; pendingImageImportIsUnconfirmed = false }
         if automaticBlock != nil, !editingBlockContains(sourceSelection) {
             let selection = sourceSelection
@@ -163,18 +168,30 @@ extension MarkdownEditor.Coordinator {
     }
 
     func handleInsert(_ value: String, replacementRange: NSRange) -> Bool {
+        insert(value, replacementRange: replacementRange, typingCharacter: nil)
+    }
+
+    func handleTyping(_ value: String, replacementRange: NSRange) -> Bool {
+        guard value.count == 1, replacementRange.location == NSNotFound, !isMarkedTextActive,
+              let character = value.first else {
+            return handleInsert(value, replacementRange: replacementRange)
+        }
+        return insert(value, replacementRange: replacementRange, typingCharacter: character)
+    }
+
+    private func insert(_ value: String, replacementRange: NSRange, typingCharacter: Character?) -> Bool {
         textView?.finishTableCellEditing(keepingSelection: replacementRange.location != NSNotFound)
         guard !isComposing, let projection else { return false }
         let selection = replacementRange.location == NSNotFound ? sourceSelection : sourceRange(forDisplayRange: replacementRange, projection: projection)
         if takesLiteralInput(at: selection) {
-            apply(TextEdit(range: selection, replacement: value), selection: NSRange(location: selection.location + value.utf16.count, length: 0), openBlock: true)
+            apply(TextEdit(range: selection, replacement: value), selection: NSRange(location: selection.location + value.utf16.count, length: 0), openBlock: true, typingCharacter: typingCharacter)
             return true
         }
         if let transaction = MarkdownEditing.typedText(value, source: source, selection: selection) {
-            apply(transaction, openBlock: true)
+            apply(transaction, openBlock: true, typingCharacter: typingCharacter)
             return true
         }
-        apply(TextEdit(range: selection, replacement: value), selection: NSRange(location: selection.location + value.utf16.count, length: 0), openBlock: true)
+        apply(TextEdit(range: selection, replacement: value), selection: NSRange(location: selection.location + value.utf16.count, length: 0), openBlock: true, typingCharacter: typingCharacter)
         return true
     }
 
