@@ -34,6 +34,26 @@ struct HardeningDeepQuoteTests {
         }
     }
 
+    @Test("H09: 3,000 nested two-space list lines are parsed without crashing the process")
+    func deepTwoSpaceListDoesNotCrash() async {
+        await #expect(processExitsWith: .success) {
+            await MainActor.run {
+                let source = (0..<3_000).map { String(repeating: "  ", count: $0) + "- x" }.joined(separator: "\n")
+                _ = MarkdownAnalysis(source: source)
+            }
+        }
+    }
+
+    @Test("H09: 3,000 nested tab list lines are parsed without crashing the process")
+    func deepTabListDoesNotCrash() async {
+        await #expect(processExitsWith: .success) {
+            await MainActor.run {
+                let source = (0..<3_000).map { String(repeating: "\t", count: $0) + "-\tx" }.joined(separator: "\n")
+                _ = MarkdownAnalysis(source: source)
+            }
+        }
+    }
+
     @Test("H09: Twenty nested blockquote levels are still parsed as quotes")
     @MainActor func twentyLevelsAreQuotes() {
         let analysis = MarkdownAnalysis(source: String(repeating: "> ", count: 20) + "deep")
