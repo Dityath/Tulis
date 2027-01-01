@@ -359,15 +359,17 @@ struct HardeningRandomEditingTests {
             // The text view hands out its live text, so this copies what is shown before the operation.
             let shown = NSString(string: String(decoding: Array(h.view.string.utf16), as: UTF16.self))
             let caret = h.view.selectedRange()
+            // Asked before the key, because a key can close the code block that it is typed into.
+            let isLiteral = h.coordinator.takesLiteralInput(at: selection)
             session.perform(operation)
             if let problem = inconsistency() { return report(problem) }
             if operation.mustKeepSource, h.source != before { return report("a step that edits nothing changed the source") }
             if h.source != before { earlier.append(before) }
 
             switch operation {
-            case .type(let text) where selection.length == 0 && h.coordinator.editingBlockRange == nil:
+            case .type(let text) where selection.length == 0 && (isLiteral || h.coordinator.editingBlockRange == nil):
                 let plain = NSRange(location: selection.location + text.utf16.count, length: 0)
-                let typed = MarkdownEditing.typedText(text, source: before, selection: selection)
+                let typed = (isLiteral ? nil : MarkdownEditing.typedText(text, source: before, selection: selection))
                     ?? EditTransaction(edits: [TextEdit(range: selection, replacement: text)], selection: plain)
                 let expected = typed.apply(to: before)
                 if h.source != expected?.source { return report("typing changed something else") }
