@@ -173,8 +173,11 @@ public enum MarkdownEditing {
         let links = parsed.spans.filter { $0.kind == .link }
         if selected.hasPrefix("["), links.count == 1, links[0].range == NSRange(location: 0, length: selection.length) {
             let tail = parsed.spans.last(where: { $0.kind == .syntaxMarker && $0.range.location >= 1 && NSMaxRange($0.range) == selection.length })
-            let labelEnd = tail?.range.location ?? 1
-            let label = (selected as NSString).substring(with: NSRange(location: 1, length: max(0, labelEnd - 1)))
+            let ns = selected as NSString
+            var labelEnd = tail?.range.location ?? 1
+            // The parser gives line breaks no range, so the marker can start before a break that ends the label.
+            while labelEnd < ns.length, ns.character(at: labelEnd) != 0x5D { labelEnd += 1 }
+            let label = ns.substring(with: NSRange(location: 1, length: labelEnd - 1))
             return EditTransaction(edits: [TextEdit(range: selection, replacement: label)], selection: NSRange(location: selection.location, length: label.utf16.count))
         }
         if !links.isEmpty { return nil }

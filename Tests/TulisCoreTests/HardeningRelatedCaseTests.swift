@@ -94,6 +94,13 @@ struct HardeningRelatedCaseTests {
         #expect(result.source == "![alt](a.png)")
     }
 
+    @Test("H05d: Unwrapping a link keeps a line break at the end of its label",
+          arguments: [("[a\n](https://a.test)", "a\n"), ("[a\r\n](https://a.test)", "a\r\n"),
+                      ("[a\\\n](https://a.test)", "a\\\n"), ("[\n](https://a.test)", "\n")])
+    func linkCommandKeepsTrailingLineBreak(source: String, label: String) {
+        #expect(run(.link, source, whole(source)).source == label)
+    }
+
     @Test("H05d: The link command still wraps text that only looks like a link")
     func linkCommandWrapsBracketedText() {
         let source = "[draft] notes (v1)"
