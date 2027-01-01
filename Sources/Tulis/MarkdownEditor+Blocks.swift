@@ -15,6 +15,20 @@ extension MarkdownEditor.Coordinator {
         guard var edit = liveCellEdit else { return }
         let newSource = (source as NSString).replacingCharacters(in: edit.range, with: replacement)
         guard newSource != source else { return }
+        let change = TextEdit(range: edit.range, replacement: replacement)
+        if let pending = pendingImageImport {
+            if let mapped = Self.range(pending.range, after: change) {
+                pendingImageImport = (pending.data, pending.ext, mapped, pending.date)
+            } else {
+                pendingImageImport = nil
+                pendingImageImportIsUnconfirmed = false
+            }
+        }
+        if let pending = pendingSaveImport {
+            pendingSaveImport = Self.range(pending.range, after: change).map {
+                (pending.data, pending.ext, $0)
+            }
+        }
         if !edit.changed {
             // One undo step per session: it restores the original table fragment at the table's current range.
             let original = (source as NSString).substring(with: edit.originalRange)

@@ -402,6 +402,7 @@ final class EditorTextView: NSTextView {
     }
 
     override func performDragOperation(_ sender: NSDraggingInfo) -> Bool {
+        finishTableCellEditing()
         guard shouldInterceptDrag(sender) else { return super.performDragOperation(sender) }
         let pasteboard = sender.draggingPasteboard
         let displayOffset = characterIndexForInsertion(at: convert(sender.draggingLocation, from: nil))
@@ -417,7 +418,30 @@ final class EditorTextView: NSTextView {
         return super.performDragOperation(sender)
     }
 
+    // AppKit opens an undo group for these before it asks the delegate, which would leave an empty undo step.
+    override func underline(_ sender: Any?) {}
+    override func superscript(_ sender: Any?) {}
+    override func `subscript`(_ sender: Any?) {}
+    override func unscript(_ sender: Any?) {}
+    override func alignLeft(_ sender: Any?) {}
+    override func alignCenter(_ sender: Any?) {}
+    override func alignRight(_ sender: Any?) {}
+    override func alignJustified(_ sender: Any?) {}
+    override func changeFont(_ sender: Any?) {}
+    override func changeAttributes(_ sender: Any?) {}
+    override func changeColor(_ sender: Any?) {}
+    override func pasteFont(_ sender: Any?) {}
+    override func pasteRuler(_ sender: Any?) {}
+
+    /// Commands that only change text attributes, which a Markdown file cannot store.
+    private static let attributeActions: Set<String> = [
+        "underline:", "superscript:", "subscript:", "unscript:", "changeFont:", "changeAttributes:", "changeColor:",
+        "addFontTrait:", "removeFontTrait:", "modifyFont:", "orderFrontFontPanel:", "orderFrontColorPanel:",
+        "alignLeft:", "alignCenter:", "alignRight:", "alignJustified:", "toggleRuler:", "copyFont:", "pasteFont:", "copyRuler:", "pasteRuler:",
+    ]
+
     override func validateUserInterfaceItem(_ item: NSValidatedUserInterfaceItem) -> Bool {
+        if let action = item.action, Self.attributeActions.contains(NSStringFromSelector(action)) { return false }
         if item.action == #selector(toggleBold(_:)) || item.action == #selector(toggleItalic(_:)) || item.action == #selector(makeLink(_:)) || item.action == #selector(setParagraphHeading(_:)) { return true }
         return super.validateUserInterfaceItem(item)
     }

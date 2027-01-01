@@ -145,9 +145,7 @@ struct HardeningRelatedEditorTests {
         try h.select(displayed: "Keep")
         h.view.underline(nil)
         h.view.alignCenter(nil)
-        withKnownIssue("H02") {
-            #expect(!h.undoManager.canUndo, "\(h.state)")
-        }
+        #expect(!h.undoManager.canUndo, "\(h.state)")
     }
 
     // MARK: H03
@@ -160,10 +158,8 @@ struct HardeningRelatedEditorTests {
         cell.textView.insertText("longer", replacementRange: NSRange(location: 0, length: 3))
         let target = NSRange(location: try h.displayRange(of: "After").location, length: 0)
         _ = h.view.shouldChangeText(in: target, replacementString: "HEADER ")
-        withKnownIssue("H03") {
-            try h.typeInCell(row: 1, column: 0, "!")
-            #expect(h.source == "Intro\n\n| Name | Value |\n| --- | --- |\n| longer! | data |\n\nHEADER After\n", "\(h.state)")
-        }
+        try h.typeInCell(row: 1, column: 0, "!")
+        #expect(h.source == "Intro\n\n| Name | Value |\n| --- | --- |\n| longer! | data |\n\nHEADER After\n", "\(h.state)")
     }
 
     @Test("H03: an image imported below the table while a cell has unsaved typing lands where it was dropped")
@@ -176,10 +172,8 @@ struct HardeningRelatedEditorTests {
         let target = NSRange(location: try h.displayRange(of: "After").location, length: 0)
         h.coordinator.importImage(HardeningImages.png, ext: "png", at: target)
         try #require(h.alerts.messages.isEmpty, "import failed: \(h.alerts.messages)")
-        withKnownIssue("H03") {
-            try h.typeInCell(row: 1, column: 0, "!")
-            #expect(h.source == "Intro\n\n| Name | Value |\n| --- | --- |\n| longer! | data |\n\n![](note.assets/note-image.png)After\n", "\(h.state)")
-        }
+        try h.typeInCell(row: 1, column: 0, "!")
+        #expect(h.source == "Intro\n\n| Name | Value |\n| --- | --- |\n| longer! | data |\n\n![](note.assets/note-image.png)After\n", "\(h.state)")
     }
 
     // MARK: H04
@@ -275,9 +269,7 @@ struct HardeningRelatedEditorTests {
     func enterInCRLFNote(_ sample: HardeningKeyCase) throws {
         let h = try HardeningEditor(sample.source, caret: sample.caret)
         h.press(sample.keys)
-        withKnownIssue("H10c") {
-            #expect(h.source == sample.expected, "\(h.state)")
-        }
+        #expect(h.source == sample.expected, "\(h.state)")
     }
 }
 

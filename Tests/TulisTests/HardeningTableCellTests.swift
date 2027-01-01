@@ -24,9 +24,7 @@ struct HardeningTableCellTests {
         try #require(h.source.hasPrefix("![](note.assets/note-image.png)Intro\n\n"), "\(h.state)")
 
         try h.continueTyping(inCellRow: 1, column: 0, "y")
-        withKnownIssue("H03") {
-            #expect(h.source == "![](note.assets/note-image.png)Intro\n\n| A | B |\n| --- | --- |\n| xy | data |\n\nAfter\n", "\(h.state)")
-        }
+        #expect(h.source == "![](note.assets/note-image.png)Intro\n\n| A | B |\n| --- | --- |\n| xy | data |\n\nAfter\n", "\(h.state)")
     }
 
     @Test("H03: text inserted outside the table while a cell has unsaved typing keeps that text and all cell typing")
@@ -41,9 +39,7 @@ struct HardeningTableCellTests {
         try #require(h.source.hasPrefix("HEADER Intro\n\n"), "\(h.state)")
 
         try h.continueTyping(inCellRow: 1, column: 0, "!")
-        withKnownIssue("H03") {
-            #expect(h.source == "HEADER Intro\n\n| Name | Value |\n| --- | --- |\n| longer! | data |\n\nAfter\n", "\(h.state)")
-        }
+        #expect(h.source == "HEADER Intro\n\n| Name | Value |\n| --- | --- |\n| longer! | data |\n\nAfter\n", "\(h.state)")
     }
 
     @Test("H03: undoing a text insertion made while a cell had unsaved typing restores the original note")
@@ -54,9 +50,32 @@ struct HardeningTableCellTests {
         _ = h.view.shouldChangeText(in: NSRange(location: 0, length: 0), replacementString: "HEADER ")
         try h.continueTyping(inCellRow: 1, column: 0, "!")
         h.undoAll()
-        withKnownIssue("H03") {
-            #expect(h.source == Self.namedTable, "\(h.state)")
-        }
+        #expect(h.source == Self.namedTable, "\(h.state)")
+    }
+
+    @Test("H03: ticking a checkbox below the table while a cell has unsaved typing changes only that checkbox")
+    func checkboxDuringCellEdit() throws {
+        let source = Self.namedTable + "\n- [ ] task\n"
+        let h = try HardeningEditor(source)
+        let revision = h.coordinator.sourceRevision
+        let checkbox = (source as NSString).range(of: "[ ]")
+        let cell = try h.openCell(row: 1, column: 0)
+        cell.textView.insertText("longer", replacementRange: NSRange(location: 0, length: 3))
+        h.coordinator.replaceSource(checkbox, "[x]", expectedRevision: revision)
+        let expected = source.replacingOccurrences(of: "| old |", with: "| longer |").replacingOccurrences(of: "[ ]", with: "[x]")
+        #expect(h.source == expected, "\(h.state)")
+    }
+
+    @Test("H03: a table rendered before the cell was typed into cannot overwrite that typing")
+    func staleTableDuringCellEdit() throws {
+        let h = try HardeningEditor(Self.namedTable)
+        let revision = h.coordinator.sourceRevision
+        let analysis = MarkdownAnalysis(source: Self.namedTable)
+        let table = try #require(analysis.tables.first?.range)
+        let cell = try h.openCell(row: 1, column: 0)
+        cell.textView.insertText("longer", replacementRange: NSRange(location: 0, length: 3))
+        h.coordinator.replaceSource(table, "| stale |\n| --- |", expectedRevision: revision)
+        #expect(h.source == Self.namedTable.replacingOccurrences(of: "| old |", with: "| longer |"), "\(h.state)")
     }
 
     @Test("H03: typing in the note while a cell is open closes the cell and keeps both edits")

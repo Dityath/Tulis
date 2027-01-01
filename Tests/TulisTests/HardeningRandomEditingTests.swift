@@ -285,7 +285,7 @@ struct HardeningRandomEditingTests {
     /// Issues that this test detects and whose fix has not landed yet. The other families always take part: their bugs
     /// keep source, screen and history consistent, so only the dedicated tests can see them.
     nonisolated static let openIssues: [HardeningRandomIssue] = [
-        .h01TypedBlocks, .h02AttributeCommands, .h03OutsideEditDuringCell, .h04ForwardDelete, .h07Composition,
+        .h01TypedBlocks, .h04ForwardDelete, .h07Composition,
     ]
     /// Undo after a composition raises an exception that would end the whole test run (H07b), so H07 joins only once it is fixed.
     nonisolated static let openIssuesToConfirm = openIssues.filter { $0 != .h07Composition }

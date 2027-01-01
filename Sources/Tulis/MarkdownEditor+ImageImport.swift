@@ -5,7 +5,8 @@ import TulisCore
 extension MarkdownEditor.Coordinator {
     func importImage(_ data: Data, ext: String, at selection: NSRange) {
         guard !isMarkedTextActive else { return }
-        guard textView != nil else { return }
+        guard let view = textView else { return }
+        view.finishTableCellEditing()
         guard let projection else { return }
         let sourceRange = sourceRange(forDisplayRange: selection, projection: projection)
         guard let documentURL else {
@@ -69,8 +70,10 @@ extension MarkdownEditor.Coordinator {
     }
 
     func completePendingImageImport() {
-        guard let pending = pendingImageImport else { return }
+        guard pendingImageImport != nil else { return }
         guard documentURL != nil, !isMarkedTextActive else { return }
+        textView?.finishTableCellEditing()
+        guard let pending = pendingImageImport else { return }
         pendingImageImport = nil
         pendingImageImportIsUnconfirmed = false
         guard Date().timeIntervalSince(pending.date) < Self.pendingImportLifetime,
