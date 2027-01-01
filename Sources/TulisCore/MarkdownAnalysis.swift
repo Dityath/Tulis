@@ -63,8 +63,9 @@ struct MarkdownSelectionConstruct: Equatable, Sendable {
 
 struct MarkdownSelectionConstructList: Sendable {
     let constructs: [MarkdownSelectionConstruct]
-    let byOpeningStart: [Int]
-    let byClosingEnd: [Int]
+    /// Indices of `constructs` by the position where the opening marker ends and where the closing marker starts.
+    let byOpeningEnd: [Int: Int]
+    let byClosingStart: [Int: Int]
 }
 
 /// Parsed metadata over canonical Markdown. Every range uses UTF-16 offsets.
@@ -284,18 +285,14 @@ private func makeSelectionConstructList(spans: [MarkdownSpan], source: NSString)
         }
         i += 1
     }
-    let byOpeningStart = constructs.indices.sorted { lhs, rhs in
-        let l = constructs[lhs].opening.location, r = constructs[rhs].opening.location
-        if l != r { return l < r }
-        return lhs < rhs
+    // Hidden markers never overlap, so at most one starts or ends at a position.
+    var byOpeningEnd: [Int: Int] = [:]
+    var byClosingStart: [Int: Int] = [:]
+    for (index, construct) in constructs.enumerated() {
+        byOpeningEnd[NSMaxRange(construct.opening)] = index
+        if let closing = construct.closing { byClosingStart[closing.location] = index }
     }
-    let byClosingEnd = constructs.indices.filter { constructs[$0].closing != nil }.sorted { lhs, rhs in
-        let l = NSMaxRange(constructs[lhs].closing!), r = NSMaxRange(constructs[rhs].closing!)
-        if l != r { return l < r }
-        return lhs < rhs
-    }
-    return MarkdownSelectionConstructList(
-        constructs: constructs, byOpeningStart: byOpeningStart, byClosingEnd: byClosingEnd)
+    return MarkdownSelectionConstructList(constructs: constructs, byOpeningEnd: byOpeningEnd, byClosingStart: byClosingStart)
 }
 
 private func blocksRevealingSyntax(_ blocks: [MarkdownBlock], spans: [MarkdownSpan]) -> Set<Int> {

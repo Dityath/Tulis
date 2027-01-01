@@ -848,6 +848,13 @@ private struct SpanCollector: MarkupWalker {
     var inlineBlock: NSRange?
     var containers: [PrefixContainer] = []
     var spans: [MarkdownSpan] = []
+    private var delimiterDepth = 0
+    private var nestedRanges: [NestedSpan: NSRange?] = [:]
+
+    private struct NestedSpan: Hashable {
+        let depth: Int
+        let range: SourceRange
+    }
 
     init(locator: SourceLocator, source: NSString) {
         self.locator = locator
@@ -896,7 +903,7 @@ private struct SpanCollector: MarkupWalker {
             spans.append(MarkdownSpan(kind: .strong, range: range))
             appendMarkerPair(range, width: 2)
         }
-        descendInto(strong)
+        descendIntoDelimited(strong)
     }
 
     mutating func visitEmphasis(_ emphasis: Emphasis) {
@@ -904,7 +911,7 @@ private struct SpanCollector: MarkupWalker {
             spans.append(MarkdownSpan(kind: .emphasis, range: range))
             appendMarkerPair(range, width: 1)
         }
-        descendInto(emphasis)
+        descendIntoDelimited(emphasis)
     }
 
     mutating func visitStrikethrough(_ strikethrough: Strikethrough) {
@@ -915,40 +922,64 @@ private struct SpanCollector: MarkupWalker {
                 appendMarkerPair(range, width: width)
             }
         }
-        descendInto(strikethrough)
+        descendIntoDelimited(strikethrough)
+    }
+
+    private mutating func descendIntoDelimited(_ node: Markup) {
+        delimiterDepth += 1
+        descendInto(node)
+        delimiterDepth -= 1
     }
 
     /// The range of a span with a delimiter of `width` on both sides, or nil if the source has no such pair there.
-    private func delimitedRange(of node: Markup, width: Int) -> NSRange? {
-        // The end that the parser reports for HTML over several lines is wrong, and then the reported range is the better one.
-        [correctedInlineRange(of: node), node.range.flatMap(locator.inlineRange)]
-            .lazy.compactMap { $0 }.first { validDelimiterPair($0, width: width) }
+    private mutating func delimitedRange(of node: Markup, width: Int) -> NSRange? {
+        contentBasedRange(of: node, depth: delimiterDepth).flatMap { validDelimiterPair($0, width: width) ? $0 : nil }
     }
 
-    private func correctedInlineRange(of node: Markup, depth: Int = 0) -> NSRange? {
+    /// For touching delimiter runs such as `***a** b*` the parser reports the whole run for each span, but the position of
+    /// the content is right. Without a reliable position for the content the result is nil: a wrong range would hide text.
+    private mutating func contentBasedRange(of node: Markup, depth: Int) -> NSRange? {
         if let code = node as? InlineCode { return code.range.flatMap(codeRange) }
-        guard let reported = node.range.flatMap(locator.inlineRange) else { return nil }
+        if let html = node as? InlineHTML { return htmlRange(html) }
+        guard let sourceRange = node.range, let reported = locator.inlineRange(of: sourceRange) else { return nil }
         let width: Int
-        if node is Strong {
-            width = 2
-        } else if node is Emphasis {
-            width = 1
-        } else if node is Strikethrough {
-            width = leadingRun(of: "~", at: reported.location, max: 2)
-        } else {
-            return reported
+        switch node {
+        case is Strong: width = 2
+        case is Emphasis: width = 1
+        case is Strikethrough: width = leadingRun(of: "~", at: reported.location, max: 2)
+        default: return reported
         }
-        // Touching delimiter runs make the parser report the whole run; at depth 20 keep the reported range so deep nesting stays linear.
-        guard depth < 20 else { return reported }
-        guard node.childCount > 0, let first = node.child(at: 0), let last = node.child(at: node.childCount - 1),
-              let firstRange = correctedInlineRange(of: first, depth: depth + 1),
-              // Computing an only child twice would double the work at every level.
-              let lastRange = node.childCount == 1 ? firstRange : correctedInlineRange(of: last, depth: depth + 1)
-        else { return reported }
-        let start = firstRange.location - width
-        let end = NSMaxRange(lastRange) + width
-        guard start >= 0, start < end, end <= source.length else { return reported }
-        return NSRange(location: start, length: end - start)
+        // Every level asks for its children, so nested spans are kept to compute each of them once.
+        let key = NestedSpan(depth: depth, range: sourceRange)
+        if depth > 0, let known = nestedRanges[key] { return known }
+        var result: NSRange?
+        if node.childCount > 0, let first = node.child(at: 0), let last = node.child(at: node.childCount - 1),
+           let firstRange = contentBasedRange(of: first, depth: depth + 1),
+           let lastRange = node.childCount == 1 ? firstRange : contentBasedRange(of: last, depth: depth + 1) {
+            let start = firstRange.location - width
+            let end = NSMaxRange(lastRange) + width
+            if start >= 0, start < end, end <= source.length { result = NSRange(location: start, length: end - start) }
+        }
+        if depth > 0 { nestedRanges[key] = .some(result) }
+        return result
+    }
+
+    /// The parser reports a wrong end for HTML over several lines, so the end is taken from the text of its last line.
+    private func htmlRange(_ html: InlineHTML) -> NSRange? {
+        guard let reported = html.range.flatMap(locator.inlineRange) else { return nil }
+        let lines = html.rawHTML.split(omittingEmptySubsequences: false) { $0 == "\n" || $0 == "\r\n" || $0 == "\r" }
+        guard lines.count > 1 else { return reported }
+        let lastLine = lines[lines.count - 1].trimmingCharacters(in: .whitespaces)
+        // A last line that starts with `>` cannot be told apart from a quote marker.
+        guard !lastLine.isEmpty, !lastLine.hasPrefix(">") else { return nil }
+        var line = source.lineRange(for: NSRange(location: reported.location, length: 0))
+        for _ in 1..<lines.count {
+            guard NSMaxRange(line) < source.length else { return nil }
+            line = source.lineRange(for: NSRange(location: NSMaxRange(line), length: 0))
+        }
+        let found = source.range(of: lastLine, options: .literal, range: line)
+        guard found.location != NSNotFound else { return nil }
+        return NSRange(location: reported.location, length: NSMaxRange(found) - reported.location)
     }
 
     mutating func visitInlineCode(_ inlineCode: InlineCode) {

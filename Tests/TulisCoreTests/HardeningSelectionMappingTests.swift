@@ -389,4 +389,37 @@ struct HardeningSelectionMappingTests {
         _ = MarkdownAnalysis(source: "\(stars)Title\(stars)\n")
         #expect(ContinuousClock.now - start < .seconds(1))
     }
+
+    nonisolated static let contentBasedSamples: [(source: String, shown: String, selected: String, mapped: String)] = [
+        ("> *a <b\n> title=\"*\">*", "a <b\ntitle=\"*\">", "a <b\ntitle=\"*\">", "> *a <b\n> title=\"*\">*"),
+        ("> > **a <b\n> > title=\"**x\">**", "a <b\ntitle=\"**x\">", "a <b\ntitle=\"**x\">", "> > **a <b\n> > title=\"**x\">**"),
+        ("> > **a <!--\n> > **-->**", "a <!--\n**-->", "a <!--\n**-->", "> > **a <!--\n> > **-->**"),
+        ("> ***a <b\n> title=\"x\">***", "a <b\ntitle=\"x\">", "a <b\ntitle=\"x\">", "> ***a <b\n> title=\"x\">***"),
+        ("***a <b\ntitle=\"x\">***", "a <b\ntitle=\"x\">", "a <b\ntitle=\"x\">", "***a <b\ntitle=\"x\">***"),
+        ("> *a **<b\n> title=\"x\">***", "a <b\ntitle=\"x\">", "a <b\ntitle=\"x\">", "> *a **<b\n> title=\"x\">***"),
+        (stars(42) + "a" + stars(42) + "*b*", "ab", "b", "*b*"),
+        (stars(42) + "a" + stars(42) + "*b*", "ab", "a", stars(42) + "a" + stars(42)),
+        (stars(44) + "a" + stars(44), "a", "a", stars(44) + "a" + stars(44)),
+        ("x " + stars(43) + "a" + stars(43) + " y", "x a y", "a", stars(43) + "a" + stars(43)),
+    ]
+
+    private nonisolated static func stars(_ count: Int) -> String { String(repeating: "*", count: count) }
+
+    @Test("H04: markers are found from the content for HTML over two lines and for deep nesting", arguments: contentBasedSamples)
+    func markersComeFromContent(source: String, shown: String, selected: String, mapped: String) throws {
+        let text = source + "\n\nend"
+        let projection = MarkdownProjection(analysis: MarkdownAnalysis(source: text), selection: NSRange(location: text.utf16.count, length: 0))
+        #expect(projection.string == shown + "\n\nend")
+        let range = (projection.string as NSString).range(of: selected)
+        try #require(range.location != NSNotFound)
+        let result = try #require(projection.sourceRange(forSelection: range))
+        #expect((text as NSString).substring(with: result) == mapped)
+    }
+
+    @Test("H04: HTML whose last line starts with > leaves the markers visible instead of guessing")
+    func ambiguousHTMLStaysVisible() {
+        let text = "> **a <b\n> >**\n\nend"
+        let projection = MarkdownProjection(analysis: MarkdownAnalysis(source: text), selection: NSRange(location: text.utf16.count, length: 0))
+        #expect(projection.string.hasPrefix("**a <b\n"))
+    }
 }

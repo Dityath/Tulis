@@ -250,37 +250,6 @@ public struct MarkdownProjection: Sendable {
         let list = analysis.selectionConstructs
         var start = narrow.location
         var finish = NSMaxRange(narrow)
-        func openingEnding(at position: Int) -> Int? {
-            var low = 0
-            var high = list.byOpeningStart.count
-            while low < high {
-                let mid = (low + high) / 2
-                if list.constructs[list.byOpeningStart[mid]].opening.location < position {
-                    low = mid + 1
-                } else {
-                    high = mid
-                }
-            }
-            guard low > 0 else { return nil }
-            let index = list.byOpeningStart[low - 1]
-            return NSMaxRange(list.constructs[index].opening) == position ? index : nil
-        }
-        func closingStarting(at position: Int) -> Int? {
-            var low = 0
-            var high = list.byClosingEnd.count
-            while low < high {
-                let mid = (low + high) / 2
-                guard let closing = list.constructs[list.byClosingEnd[mid]].closing else { break }
-                if NSMaxRange(closing) <= position {
-                    low = mid + 1
-                } else {
-                    high = mid
-                }
-            }
-            guard low < list.byClosingEnd.count else { return nil }
-            let index = list.byClosingEnd[low]
-            return list.constructs[index].closing?.location == position ? index : nil
-        }
         func contentSelected(_ construct: MarkdownSelectionConstruct) -> Bool {
             start <= construct.content.location && NSMaxRange(construct.content) <= finish
         }
@@ -296,13 +265,13 @@ public struct MarkdownProjection: Sendable {
         }
         while true {
             var progressed = false
-            if let index = openingEnding(at: start) {
+            if let index = list.byOpeningEnd[start] {
                 let construct = list.constructs[index]
                 if isHiddenSyntax(construct.opening), contentSelected(construct), include(index) {
                     progressed = true
                 }
             }
-            if let index = closingStarting(at: finish) {
+            if let index = list.byClosingStart[finish] {
                 let construct = list.constructs[index]
                 if let closing = construct.closing, isHiddenSyntax(closing), contentSelected(construct), include(index) {
                     progressed = true
