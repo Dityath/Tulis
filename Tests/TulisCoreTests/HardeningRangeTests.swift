@@ -67,9 +67,7 @@ struct HardeningRangeTests {
         let sourceStart = (source as NSString).range(of: " child").location
         try #require(projection.string == "intro\n\n10. parent\n  1. child")
         let mapped = try #require(projection.sourceRange(forDisplayRange: NSRange(location: displayStart, length: 0), affinity: .leading))
-        withKnownIssue("H05e") {
-            #expect(mapped == NSRange(location: sourceStart, length: 0))
-        }
+        #expect(mapped == NSRange(location: sourceStart, length: 0))
     }
 
     @Test("H05e: A source caret right after a tab-indented marker maps to the end of the displayed marker")
@@ -78,9 +76,7 @@ struct HardeningRangeTests {
         let projection = MarkdownProjection(analysis: MarkdownAnalysis(source: source), selection: NSRange(location: 0, length: 0))
         try #require(projection.string == "- a\n  - b")
         let mapped = try #require(projection.displayRange(forSourceRange: NSRange(location: 6, length: 0), affinity: .leading))
-        withKnownIssue("H05e") {
-            #expect(mapped == NSRange(location: 7, length: 0))
-        }
+        #expect(mapped == NSRange(location: 7, length: 0))
     }
 
     @Test("H05e: Selecting a nested ordered item's text maps to that text only")
@@ -116,18 +112,14 @@ struct HardeningRangeTests {
     @Test("H06: Inline syntax on a list continuation line hides only its markers", arguments: continuationLines)
     func continuationLineDisplay(_ sample: HardeningRangeSample) {
         let shown = display(sample.source)
-        withKnownIssue(Comment(rawValue: sample.id)) {
-            #expect(shown == sample.expected)
-        }
+        #expect(shown == sample.expected)
     }
 
     @Test("H06: An image on a task continuation line covers exactly the image syntax")
     func continuationLineImageRange() throws {
         let source = "- [ ] task\n  ![a](b.png) tail text\n\nend"
         let image = try #require(MarkdownAnalysis(source: source).images.first)
-        withKnownIssue("H06") {
-            #expect(text(source, image.range) == "![a](b.png)")
-        }
+        #expect(text(source, image.range) == "![a](b.png)")
     }
 
     static let alignedContinuationLines: [HardeningRangeSample] = [
@@ -157,27 +149,21 @@ struct HardeningRangeTests {
     func loneCarriageReturnKeepsImageRange() throws {
         let source = "a\rb\n\n![alt](photo.png)\nimportant note here\n"
         let image = try #require(MarkdownAnalysis(source: source).images.first)
-        withKnownIssue("H10a") {
-            #expect(text(source, image.range) == "![alt](photo.png)")
-        }
+        #expect(text(source, image.range) == "![alt](photo.png)")
     }
 
     @Test("H10a: Bold text after lone CR line breaks is styled and its markers are hidden")
     func loneCarriageReturnLineBreaks() {
         // The caret has to be outside the paragraph, because the paragraph that holds the caret shows its markers.
         let shown = display("a\rb\r**bold** tail\n\nend")
-        withKnownIssue("H10a") {
-            #expect(shown == "a\rb\rbold tail\n\nend")
-        }
+        #expect(shown == "a\rb\rbold tail\n\nend")
     }
 
     @Test("H10b: A NUL character does not shift later ranges on its line")
     func nulKeepsStrongRange() throws {
         let source = "\0 **bold** tail"
         let strong = try #require(MarkdownAnalysis(source: source).spans.first { $0.kind == .strong })
-        withKnownIssue("H10b") {
-            #expect(text(source, strong.range) == "**bold**")
-        }
+        #expect(text(source, strong.range) == "**bold**")
     }
 
     @Test("H10: CRLF line endings keep image and bold ranges")
@@ -220,9 +206,7 @@ struct HardeningRangeTests {
     @Test("Range invariant: hidden syntax holds only syntax and images start with ![ (known failures)", arguments: samplesWithShiftedRanges)
     func rangeInvariantKnownFailures(_ sample: HardeningRangeSample) {
         let violations = rangeViolations(sample.source)
-        withKnownIssue(Comment(rawValue: sample.id)) {
-            #expect(violations == [])
-        }
+        #expect(violations == [])
     }
 
     static let samplesWithCorrectRanges: [HardeningRangeSample] = [

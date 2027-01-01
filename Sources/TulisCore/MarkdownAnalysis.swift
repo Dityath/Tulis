@@ -71,9 +71,21 @@ public struct MarkdownAnalysis: Sendable {
     public init(source: String) {
         self.source = source
         let ns = source as NSString
-        let document = Document(parsing: source)
-        let locator = SourceLocator(text: source)
-        let parsed = MarkdownHighlighter.spans(in: document, locator: locator, source: ns)
+        let data = withMarkdownDocument(source: source) { document, locator in
+            let spans = MarkdownHighlighter.spans(in: document, locator: locator, source: source as NSString)
+            var collector = AnalysisCollector(locator: locator)
+            collector.visit(document)
+            return ParsedAnalysis(
+                spans: spans,
+                codeRanges: collector.codeRanges,
+                imageEntries: collector.imageEntries,
+                listEntries: collector.listEntries,
+                tableRanges: collector.tableRanges,
+                thematicBreakRanges: collector.thematicBreakRanges,
+                paragraphRanges: collector.paragraphRanges
+            )
+        }
+        let parsed = data.spans
         spans = parsed
         var foundBlocks: [MarkdownBlock] = []
         for span in parsed where span.kind != .syntaxMarker {
@@ -91,14 +103,12 @@ public struct MarkdownAnalysis: Sendable {
             }
             foundBlocks.append(MarkdownBlock(id: foundBlocks.count, range: span.range, kind: kind))
         }
-        var collector = AnalysisCollector(locator: locator)
-        collector.visit(document)
         var items: [MarkdownListItem] = []
-        let listEntries = collector.listEntries.compactMap { entry -> (range: NSRange, checkbox: Checkbox?)? in
+        let listEntries = data.listEntries.compactMap { entry -> (range: NSRange, checkbox: Checkbox?)? in
             guard let range = entry.range else { return nil }
             return (range, entry.checkbox)
         }.sorted { $0.range.location < $1.range.location }
-        let codeRanges = collector.codeRanges.compactMap(\.range).sorted { $0.location < $1.location }
+        let codeRanges = data.codeRanges.compactMap(\.range).sorted { $0.location < $1.location }
         var listIndex = 0
         var codeIndex = 0
         var activeListEnd = 0
@@ -162,19 +172,23 @@ public struct MarkdownAnalysis: Sendable {
             foundBlocks.append(MarkdownBlock(id: foundBlocks.count, range: itemRange, kind: .list))
             lineStart = NSMaxRange(line)
         }
-        let codes = collector.codeRanges.compactMap { entry -> MarkdownCodeBlock? in
+        let codes = data.codeRanges.compactMap { entry -> MarkdownCodeBlock? in
             guard let range = entry.range else { return nil }
             return MarkdownCodeBlock(range: range, contentRange: codeContentRange(range, source: ns), language: entry.language)
         }
-        let imgs = collector.imageEntries.compactMap { entry -> MarkdownImage? in
-            guard let range = entry.range, let destination = entry.destination else { return nil }
+        let imgs = data.imageEntries.compactMap { entry -> MarkdownImage? in
+            guard let range = entry.range, let destination = entry.destination,
+                  range.location >= 0, NSMaxRange(range) >= range.location + 2, NSMaxRange(range) <= ns.length else { return nil }
+            guard ns.character(at: range.location) == 0x21, ns.character(at: range.location + 1) == 0x5B else { return nil }
+            let last = ns.character(at: NSMaxRange(range) - 1)
+            guard last == 0x29 || last == 0x5D else { return nil }
             return MarkdownImage(range: range, destination: destination, alt: entry.alt)
         }
-        let tables = collector.tableRanges.compactMap { $0.range }.map { MarkdownTableInfo(range: $0) }
+        let tables = data.tableRanges.compactMap { $0.range }.map { MarkdownTableInfo(range: $0) }
         for table in tables { foundBlocks.append(MarkdownBlock(id: foundBlocks.count, range: table.range, kind: .table)) }
-        let thematicBreaks = collector.thematicBreakRanges.compactMap(\.range)
+        let thematicBreaks = data.thematicBreakRanges.compactMap(\.range)
         for range in thematicBreaks { foundBlocks.append(MarkdownBlock(id: foundBlocks.count, range: range, kind: .thematicBreak)) }
-        for paragraph in collector.paragraphRanges.compactMap(\.range) {
+        for paragraph in data.paragraphRanges.compactMap(\.range) {
             foundBlocks.append(MarkdownBlock(id: foundBlocks.count, range: paragraph, kind: .paragraph))
         }
         listItems = items
@@ -240,18 +254,28 @@ enum MarkdownPatterns {
     }
 }
 
+private struct ParsedAnalysis: Sendable {
+    let spans: [MarkdownSpan]
+    let codeRanges: [AnalysisCollector.LocatedCode]
+    let imageEntries: [AnalysisCollector.LocatedImage]
+    let listEntries: [AnalysisCollector.LocatedList]
+    let tableRanges: [AnalysisCollector.Located]
+    let thematicBreakRanges: [AnalysisCollector.Located]
+    let paragraphRanges: [AnalysisCollector.Located]
+}
+
 private struct AnalysisCollector: MarkupWalker {
-    struct Located { let range: NSRange? }
-    struct LocatedCode {
+    struct Located: Sendable { let range: NSRange? }
+    struct LocatedCode: Sendable {
         let range: NSRange?
         let language: String?
     }
-    struct LocatedImage {
+    struct LocatedImage: Sendable {
         let range: NSRange?
         let destination: String?
         let alt: String
     }
-    struct LocatedList {
+    struct LocatedList: Sendable {
         let range: NSRange?
         let checkbox: Checkbox?
     }
@@ -262,13 +286,18 @@ private struct AnalysisCollector: MarkupWalker {
     var tableRanges: [Located] = []
     var thematicBreakRanges: [Located] = []
     var paragraphRanges: [Located] = []
+    var imageDepth = 0
 
     init(locator: SourceLocator) { self.locator = locator }
     mutating func visitCodeBlock(_ node: Markdown.CodeBlock) {
         codeRanges.append(LocatedCode(range: node.range.flatMap(locator.range), language: node.language))
     }
     mutating func visitImage(_ node: Markdown.Image) {
-        imageEntries.append(LocatedImage(range: node.range.flatMap(locator.range), destination: node.source, alt: node.plainText))
+        imageDepth += 1
+        defer { imageDepth -= 1 }
+        // Each alt text walks everything nested in the image, so without a limit deep nesting takes quadratic time.
+        let alt = imageDepth <= 20 ? node.plainText : ""
+        imageEntries.append(LocatedImage(range: node.range.flatMap(locator.inlineRange), destination: node.source, alt: alt))
         descendInto(node)
     }
     mutating func visitListItem(_ node: Markdown.ListItem) {
