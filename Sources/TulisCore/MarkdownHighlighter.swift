@@ -815,10 +815,10 @@ private struct SpanCollector: MarkupWalker {
     let source: NSString
     var containers: [PrefixContainer] = []
     var spans: [MarkdownSpan] = []
-    private var delimiterDepth = 0
-    private var nestedRanges: [NestedSpan: NSRange?] = [:]
+    var delimiterDepth = 0
+    var nestedRanges: [NestedSpan: NSRange?] = [:]
 
-    private struct NestedSpan: Hashable {
+    struct NestedSpan: Hashable {
         let depth: Int
         let range: SourceRange
     }
