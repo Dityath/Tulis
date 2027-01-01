@@ -225,4 +225,33 @@ extension HardeningClosedFenceTests {
         #expect(!block.isClosed)
         #expect(NSMaxRange(block.range) <= start.utf16.count)
     }
+
+    @Test("a list item after an unclosed fence is still a list item", arguments: [
+        "- a\n  ```\n  x\n- b", "- a\n  ```\n  x\n\n- b", "- a\n  ```\n  x\n- [ ] b", "- a\n  ```\n  x\n- [x] b\n  ```\n  y\n",
+        "1. a\n   ```\n   x\n2. b", "- a\r\n  ```\r\n  x\r\n- b",
+    ])
+    func listItemAfterUnclosedFence(source: String) {
+        #expect(MarkdownAnalysis(source: source).listItems.count == 2)
+    }
+
+    @Test("Return continues the list after an unclosed fence")
+    func returnAfterUnclosedFence() throws {
+        let source = "- a\n  ```\n  x\n- b"
+        let caret = NSRange(location: source.utf16.count, length: 0)
+        let edit = try #require(MarkdownEditing.command(.newline, source: source, selection: caret, analysis: MarkdownAnalysis(source: source)))
+        #expect(edit.apply(to: source)?.source == source + "\n- ")
+    }
+
+    @Test("backticks after a Unicode line separator do not close a fence above", arguments: [
+        "- a\n  ```\n  x\n\nfoo\u{2028}```\n", "- a\n  ```\n  x\n\nfoo\u{2029}```\n", "- a\n  ```\n  x\n\nfoo\u{85}```\n",
+        "- a\n  ```\n  x\n- foo\u{2028}```\n", "> > ```\n> > x\n> foo\u{2028}```\n",
+    ])
+    func separatorBeforeBackticks(source: String) throws {
+        let analysis = MarkdownAnalysis(source: source)
+        let block = try #require(analysis.codeBlocks.first)
+        #expect(!block.isClosed)
+        #expect(NSMaxRange(block.range) <= (source as NSString).range(of: "foo").location)
+        let projection = MarkdownProjection(analysis: analysis, selection: NSRange(location: 0, length: 0), explicitBlockEditing: true)
+        #expect(projection.string.contains("foo"))
+    }
 }
